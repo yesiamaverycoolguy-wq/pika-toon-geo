@@ -64,16 +64,57 @@
     } catch (_) {}
   }
 
-  function build15Questions(shuffleMode) {
-    const pick5 = (arr) => {
-      if (!shuffleMode) return arr.slice(0, 5);
-      return arr.slice().sort(() => Math.random() - 0.5).slice(0, 5);
+  const DECK_KEY = 'pika_toon_geo_deck_v2';
+
+  function shuffleIds(arr) {
+    const c = arr.slice();
+    for (let i = c.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = c[i]; c[i] = c[j]; c[j] = t;
+    }
+    return c;
+  }
+
+  function loadDeck() {
+    try {
+      const raw = localStorage.getItem(DECK_KEY);
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (p && Array.isArray(p.capitals) && Array.isArray(p.flags) && Array.isArray(p.landmarks)) return p;
+      }
+    } catch (_) {}
+    return { capitals: [], flags: [], landmarks: [], seen: [] };
+  }
+
+  function saveDeck(deck) {
+    try { localStorage.setItem(DECK_KEY, JSON.stringify(deck)); } catch (_) {}
+  }
+
+  function build15Questions() {
+    const deck = loadDeck();
+    const seenSet = new Set(deck.seen || []);
+    const draw5 = (cat) => {
+      const pool = DATA[cat];
+      const byId = new Map(pool.map(q => [q.id, q]));
+      const out = [];
+      const picked = new Set();
+      while (out.length < 5) {
+        if (!deck[cat] || deck[cat].length === 0) {
+          deck[cat] = shuffleIds(pool.map(q => q.id)).filter(id => !picked.has(id));
+        }
+        const id = deck[cat].shift();
+        if (id && !picked.has(id) && byId.has(id)) {
+          picked.add(id);
+          seenSet.add(id);
+          out.push(byId.get(id));
+        }
+      }
+      return out;
     };
-    return [].concat(
-      pick5(DATA.capitals),
-      pick5(DATA.flags),
-      pick5(DATA.landmarks)
-    );
+    const qs = [].concat(draw5('capitals'), draw5('flags'), draw5('landmarks'));
+    deck.seen = Array.from(seenSet);
+    saveDeck(deck);
+    return qs;
   }
 
   async function fetchLeaderboard() {
@@ -139,6 +180,7 @@
   }
 
   function renderLobby() {
+    const explored = (loadDeck().seen || []).length;
     return `
       ${renderTopbar()}
       <main class="stage">
@@ -146,27 +188,30 @@
           <div class="hero-icon-wrap">
             <img src="assets/pika-icon.jpg" alt="Pika TOON Geo mascot icon" />
           </div>
-          <span class="pill pill-gold" style="margin-bottom:10px;">⚡ OFFICIAL WORLD GEO CHALLENGE</span>
+          <div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+            <span class="pill pill-gold">⚡ 120-QUESTION WORLD DECK</span>
+            <span class="pill pill-leaf mono">🌍 Explored: ${explored} / 120</span>
+          </div>
           <h1 class="lobby-title">Pika TOON Geo!</h1>
-          <p style="color:var(--ink-2); font-size:1rem; max-width:480px; margin:0 auto;">
-            Test your globe-trotting skills across <strong>15 fast, colorful questions</strong> — 5 World Capitals, 5 World Flags, and 5 Famous Landmarks!
+          <p style="color:var(--ink-2); font-size:1rem; max-width:500px; margin:0 auto;">
+            Every game deals <strong>15 fresh unseen questions</strong> from a 120-question world deck (40 Capitals, 40 Flags, 40 Landmarks) — 8 full games with zero repeats!
           </p>
 
           <div class="round-chips">
             <div class="round-chip">
               <div class="round-chip-emoji">🏛️</div>
               <div class="round-chip-num">5 Capitals</div>
-              <div class="round-chip-sub">Round 1 (Q1–Q5)</div>
+              <div class="round-chip-sub">From 40 World Capitals</div>
             </div>
             <div class="round-chip">
               <div class="round-chip-emoji">🚩</div>
               <div class="round-chip-num">5 Flags</div>
-              <div class="round-chip-sub">Round 2 (Q6–Q10)</div>
+              <div class="round-chip-sub">From 40 World Flags</div>
             </div>
             <div class="round-chip">
               <div class="round-chip-emoji">🖼️</div>
               <div class="round-chip-num">5 Landmarks</div>
-              <div class="round-chip-sub">Round 3 (Q11–Q15)</div>
+              <div class="round-chip-sub">From 40 World Wonders</div>
             </div>
           </div>
 

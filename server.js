@@ -23,6 +23,8 @@ const QUIZ_DATA = dataCtx.window.PIKA_GEO_DATA;
 
 // Active Discord chat quiz sessions keyed by sessionId (auto-pruned after 2 hours)
 const discordSessions = new Map();
+// Per-player non-repeating decks keyed by `${userId}:${mode}` so players cycle through all 120 questions without repeats!
+const playerDecks = new Map();
 
 // Shared Railway Server Leaderboard (Web + Discord /pikaquiz)
 const leaderboard = [
@@ -34,16 +36,17 @@ const leaderboard = [
 const SLASH_COMMANDS = [
   {
     name: 'pikaquiz',
-    description: '⚡ Start the 15-question Pika TOON Geo quiz (5 Capitals, 5 Flags, 5 Landmarks)!',
+    description: '⚡ Start a fresh 15-question Pika TOON Geo quiz from 120 world questions (5 Capitals, 5 Flags, 5 Landmarks)!',
     options: [
       {
         name: 'mode',
-        description: 'Choose classic flagship set or shuffled fresh 15 questions',
+        description: 'Pick a difficulty deck (all modes cycle with zero repeats!)',
         type: 3, // STRING
         required: false,
         choices: [
-          { name: 'Classic 15 Questions', value: 'classic' },
-          { name: 'Fresh Shuffled 15 Questions', value: 'shuffle' }
+          { name: 'All 120 World Mix (Fresh Cycle)', value: 'fresh' },
+          { name: 'Starter Mix (60 Qs · Easy–Medium)', value: 'easy' },
+          { name: 'Bee Pro Mix (60 Qs · Hard–Champion)', value: 'hard' }
         ]
       }
     ]
@@ -121,16 +124,65 @@ function verifyDiscordSignature(rawBody, signatureHex, timestamp) {
   }
 }
 
-function build15Questions(shuffle) {
-  const pick5 = (arr) => {
-    if (!shuffle) return arr.slice(0, 5);
-    return arr.slice().sort(() => Math.random() - 0.5).slice(0, 5);
+function shuffleArray(arr) {
+  const copy = arr.slice();
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+function filterPool(arr, mode) {
+  if (mode === 'easy') return arr.filter(q => (q.lvl || 1) <= 2);
+  if (mode === 'hard') return arr.filter(q => (q.lvl || 1) >= 3);
+  return arr;
+}
+
+function deal15ForPlayer(userId, mode) {
+  const cleanMode = (mode === 'easy' || mode === 'hard') ? mode : 'fresh';
+  const key = `${userId || 'global'}:${cleanMode}`;
+  let deck = playerDecks.get(key);
+  if (!deck) {
+    deck = { capitals: [], flags: [], landmarks: [], seenIds: new Set() };
+    playerDecks.set(key, deck);
+  }
+
+  const draw5 = (catName) => {
+    const pool = filterPool(QUIZ_DATA[catName], cleanMode);
+    const byId = new Map(pool.map(q => [q.id, q]));
+    const picked = [];
+    const pickedIds = new Set();
+
+    while (picked.length < 5) {
+      if (deck[catName].length === 0) {
+        // Refill with a freshly shuffled copy of the full pool, excluding already picked in this hand
+        deck[catName] = shuffleArray(pool.map(q => q.id)).filter(id => !pickedIds.has(id));
+      }
+      const nextId = deck[catName].shift();
+      if (nextId && !pickedIds.has(nextId) && byId.has(nextId)) {
+        pickedIds.add(nextId);
+        deck.seenIds.add(nextId);
+        picked.push(byId.get(nextId));
+      }
+    }
+    return picked;
   };
-  return [].concat(
-    pick5(QUIZ_DATA.capitals),
-    pick5(QUIZ_DATA.flags),
-    pick5(QUIZ_DATA.landmarks)
-  );
+
+  const questions = [].concat(draw5('capitals'), draw5('flags'), draw5('landmarks'));
+  const totalPoolSize =
+    filterPool(QUIZ_DATA.capitals, cleanMode).length +
+    filterPool(QUIZ_DATA.flags, cleanMode).length +
+    filterPool(QUIZ_DATA.landmarks, cleanMode).length;
+
+  return {
+    questions,
+    mode: cleanMode,
+    explored: deck.seenIds.size,
+    totalPoolSize
+  };
 }
 
 function addLeaderboardScore(name, score, pts, source) {
@@ -157,14 +209,18 @@ function pruneSessions() {
   }
 }
 
-function createDiscordSession(userId, username, shuffle) {
+function createDiscordSession(userId, username, mode) {
   pruneSessions();
   const sid = crypto.randomBytes(6).toString('hex');
+  const dealt = deal15ForPlayer(userId, mode);
   const session = {
     id: sid,
     userId: String(userId || 'anon'),
     username: String(username || 'Pika Explorer'),
-    questions: build15Questions(shuffle),
+    mode: dealt.mode,
+    explored: dealt.explored,
+    totalPoolSize: dealt.totalPoolSize,
+    questions: dealt.questions,
     idx: 0,
     answers: {},
     pts: 0,
@@ -285,7 +341,7 @@ function buildResultMessage(session, baseUrl) {
     embeds: [{
       author: { name: 'Pika TOON Geo · Final Trophy Card', icon_url: `${baseUrl}/assets/pika-icon.jpg` },
       title: `${rank} — ${totalOk}/15 (${pct}%)`,
-      description: `Way to go, **${session.username}**! You earned **${session.pts} ⚡ Volt Points** (Best Streak: **${session.bestStreak}×**)!`,
+      description: `Way to go, **${session.username}**! You earned **${session.pts} ⚡ Volt Points** (Best Streak: **${session.bestStreak}×**) · Atlas Explored: **${session.explored}/${session.totalPoolSize} unique questions**!`,
       color: 0xF6C324,
       thumbnail: { url: `${baseUrl}/assets/pika-icon.jpg` },
       image: { url: `${baseUrl}/assets/pika-bg.jpg` },
@@ -299,7 +355,7 @@ function buildResultMessage(session, baseUrl) {
     components: [{
       type: 1,
       components: [
-        { type: 2, style: 1, label: '⚡ Play Fresh 15 Qs', custom_id: 'pika:new:shuffle' },
+        { type: 2, style: 1, label: '⚡ Play Next 15 Fresh Qs', custom_id: `pika:new:${session.mode || 'fresh'}` },
         { type: 2, style: 5, label: '🎮 Open Full Visual App', url: baseUrl }
       ]
     }]
@@ -323,7 +379,7 @@ function buildLeaderboardMessage(baseUrl) {
     components: [{
       type: 1,
       components: [
-        { type: 2, style: 1, label: '⚡ Start 15-Question Quiz', custom_id: 'pika:new:classic' },
+        { type: 2, style: 1, label: '⚡ Start Fresh 15-Question Quiz', custom_id: 'pika:new:fresh' },
         { type: 2, style: 5, label: '🌐 Play in Browser', url: baseUrl }
       ]
     }]
@@ -512,8 +568,8 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         const modeOpt = (interaction.data && interaction.data.options || []).find(o => o.name === 'mode');
-        const shuffle = modeOpt && modeOpt.value === 'shuffle';
-        const session = createDiscordSession(userObj.id, username, shuffle);
+        const mode = (modeOpt && modeOpt.value) || 'fresh';
+        const session = createDiscordSession(userObj.id, username, mode);
         sendJson(res, 200, { type: 4, data: buildQuestionMessage(session, baseUrl, null) });
         return;
       }
@@ -524,7 +580,7 @@ const server = http.createServer(async (req, res) => {
         const parts = cid.split(':');
 
         if (parts[0] === 'pika' && parts[1] === 'new') {
-          const session = createDiscordSession(userObj.id, username, parts[2] === 'shuffle');
+          const session = createDiscordSession(userObj.id, username, parts[2] || 'fresh');
           sendJson(res, 200, { type: 4, data: buildQuestionMessage(session, baseUrl, null) });
           return;
         }
