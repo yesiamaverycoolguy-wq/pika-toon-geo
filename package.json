@@ -1,0 +1,20 @@
+{
+  "name": "pika-toon-geo",
+  "version": "1.0.0",
+  "description": "Pika TOON Geo — 15-question World Geography Discord Activity & Web App (5 Capitals, 5 Flags, 5 Landmark Pictures) ready for Railway.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "discord",
+    "discord-activity",
+    "geography",
+    "quiz",
+    "railway"
+  ]
+}
