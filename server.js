@@ -4,19 +4,54 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const vm = require('vm');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '';
-const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
-const DISCORD_PUBLIC_KEY = process.env.DISCORD_PUBLIC_KEY || '';
+const DISCORD_CLIENT_ID = (process.env.DISCORD_CLIENT_ID || '').trim();
+const DISCORD_CLIENT_SECRET = (process.env.DISCORD_CLIENT_SECRET || '').trim();
+const DISCORD_PUBLIC_KEY = (process.env.DISCORD_PUBLIC_KEY || '').trim();
+const DISCORD_BOT_TOKEN = (process.env.DISCORD_BOT_TOKEN || '').trim();
+const DISCORD_GUILD_ID = (process.env.DISCORD_GUILD_ID || '').trim();
 
-// In-memory Railway server leaderboard (seeded with fun Pika TOON rivals)
+// Load shared quiz question bank from public/data.js so Web + Discord Bot stay 100% in sync!
+const dataCtx = { window: {} };
+vm.createContext(dataCtx);
+vm.runInContext(fs.readFileSync(path.join(PUBLIC_DIR, 'data.js'), 'utf8'), dataCtx, { filename: 'data.js' });
+const QUIZ_DATA = dataCtx.window.PIKA_GEO_DATA;
+
+// Active Discord chat quiz sessions keyed by sessionId (auto-pruned after 2 hours)
+const discordSessions = new Map();
+
+// Shared Railway Server Leaderboard (Web + Discord /pikaquiz)
 const leaderboard = [
   { name: 'PikaScout', score: 15, pts: 1950, pct: 100, source: 'discord', at: Date.now() - 3600000 },
   { name: 'VoltExplorer', score: 13, pts: 1580, pct: 87, source: 'discord', at: Date.now() - 2400000 },
   { name: 'AtlasSpark', score: 11, pts: 1240, pct: 73, source: 'web', at: Date.now() - 1200000 }
+];
+
+const SLASH_COMMANDS = [
+  {
+    name: 'pikaquiz',
+    description: '⚡ Start the 15-question Pika TOON Geo quiz (5 Capitals, 5 Flags, 5 Landmarks)!',
+    options: [
+      {
+        name: 'mode',
+        description: 'Choose classic flagship set or shuffled fresh 15 questions',
+        type: 3, // STRING
+        required: false,
+        choices: [
+          { name: 'Classic 15 Questions', value: 'classic' },
+          { name: 'Fresh Shuffled 15 Questions', value: 'shuffle' }
+        ]
+      }
+    ]
+  },
+  {
+    name: 'pikaleaderboard',
+    description: '🏆 View the top Pika TOON Geo explorers in this server!'
+  }
 ];
 
 const MIME_TYPES = {
@@ -32,6 +67,14 @@ const MIME_TYPES = {
   '.webp': 'image/webp',
   '.ico': 'image/x-icon'
 };
+
+function getPublicBaseUrl(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '');
+  if (process.env.RAILWAY_PUBLIC_DOMAIN) return `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`;
+  const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  const host = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`;
+  return `${proto}://${host}`;
+}
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -62,7 +105,7 @@ function readBody(req, maxBytes = 65536) {
   });
 }
 
-// Ed25519 signature verification for Discord Interactions Endpoint (/api/interactions)
+// Ed25519 signature verification required by Discord Interactions HTTP Endpoint
 function verifyDiscordSignature(rawBody, signatureHex, timestamp) {
   if (!DISCORD_PUBLIC_KEY || !signatureHex || !timestamp) return false;
   try {
@@ -78,11 +121,304 @@ function verifyDiscordSignature(rawBody, signatureHex, timestamp) {
   }
 }
 
+function build15Questions(shuffle) {
+  const pick5 = (arr) => {
+    if (!shuffle) return arr.slice(0, 5);
+    return arr.slice().sort(() => Math.random() - 0.5).slice(0, 5);
+  };
+  return [].concat(
+    pick5(QUIZ_DATA.capitals),
+    pick5(QUIZ_DATA.flags),
+    pick5(QUIZ_DATA.landmarks)
+  );
+}
+
+function addLeaderboardScore(name, score, pts, source) {
+  const cleanName = String(name || 'Pika Explorer').trim().slice(0, 24) || 'Pika Explorer';
+  const cleanScore = Math.max(0, Math.min(15, Number(score) || 0));
+  const cleanPts = Math.max(0, Math.min(5000, Number(pts) || 0));
+  leaderboard.push({
+    name: cleanName,
+    score: cleanScore,
+    pts: cleanPts,
+    pct: Math.round((cleanScore / 15) * 100),
+    source: source === 'discord' ? 'discord' : 'web',
+    at: Date.now()
+  });
+  leaderboard.sort((a, b) => b.pts - a.pts || b.score - a.score);
+  if (leaderboard.length > 50) leaderboard.length = 50;
+  return leaderboard.slice(0, 10);
+}
+
+function pruneSessions() {
+  const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+  for (const [sid, sess] of discordSessions.entries()) {
+    if (sess.updatedAt < cutoff) discordSessions.delete(sid);
+  }
+}
+
+function createDiscordSession(userId, username, shuffle) {
+  pruneSessions();
+  const sid = crypto.randomBytes(6).toString('hex');
+  const session = {
+    id: sid,
+    userId: String(userId || 'anon'),
+    username: String(username || 'Pika Explorer'),
+    questions: build15Questions(shuffle),
+    idx: 0,
+    answers: {},
+    pts: 0,
+    streak: 0,
+    bestStreak: 0,
+    finished: false,
+    updatedAt: Date.now()
+  };
+  discordSessions.set(sid, session);
+  return session;
+}
+
+function buildQuestionMessage(session, baseUrl, revealedIdx) {
+  const q = session.questions[session.idx];
+  const revealed = revealedIdx !== undefined && revealedIdx !== null;
+  const roundInfo = q.round === 'capitals'
+    ? { label: '🏛️ Round 1 · World Capitals', color: 0x2579C2 }
+    : q.round === 'flags'
+      ? { label: '🚩 Round 2 · World Flags', color: 0xE94F37 }
+      : { label: '🖼️ Round 3 · Famous Landmarks', color: 0x298A5B };
+
+  const progress = session.questions.map((item, i) => {
+    if (i < session.idx || (i === session.idx && revealed)) {
+      return session.answers[i] === item.ans ? '🟩' : '🟥';
+    }
+    return i === session.idx ? '🟨' : '⬜';
+  }).join('');
+
+  const letters = ['A', 'B', 'C', 'D'];
+  let desc = `${progress}\n\n**${q.q}**\n\n` + q.opts.map((o, i) => `**${letters[i]}.** ${o}`).join('\n');
+
+  if (revealed) {
+    const ok = revealedIdx === q.ans;
+    desc += `\n\n${ok ? '⚡ **Pika-Perfect! Nice zap!**' : `💡 **Not quite — Correct answer: ${letters[q.ans]}. ${q.opts[q.ans]}**`}\n_${q.exp}_`;
+  }
+
+  const embed = {
+    author: {
+      name: `Pika TOON Geo · ${roundInfo.label}`,
+      icon_url: `${baseUrl}/assets/pika-icon.jpg`
+    },
+    title: `Question ${session.idx + 1} of 15`,
+    description: desc,
+    color: revealed ? (revealedIdx === q.ans ? 0x298A5B : 0xE94F37) : roundInfo.color,
+    thumbnail: { url: `${baseUrl}/assets/pika-icon.jpg` },
+    footer: {
+      text: `Player: ${session.username} · ⚡ ${session.pts} Volt Pts · Streak: ${session.streak}×`
+    }
+  };
+
+  if (q.flag) {
+    embed.image = { url: `${baseUrl}/assets/cards/flag-${q.flag}.png` };
+  } else if (q.pic) {
+    embed.image = { url: `${baseUrl}/assets/cards/pic-${q.pic}.png` };
+  }
+
+  const optButtons = q.opts.map((opt, i) => {
+    let style = 2; // Secondary gray
+    if (revealed) {
+      if (i === q.ans) style = 3; // Success green
+      else if (i === revealedIdx) style = 4; // Danger red
+    } else {
+      style = 1; // Primary blurple
+    }
+    return {
+      type: 2,
+      style,
+      label: `${letters[i]}: ${opt}`.slice(0, 80),
+      custom_id: `pika:ans:${session.id}:${session.idx}:${i}`,
+      disabled: revealed
+    };
+  });
+
+  const components = [{ type: 1, components: optButtons }];
+
+  if (revealed) {
+    components.push({
+      type: 1,
+      components: [
+        {
+          type: 2,
+          style: 3,
+          label: session.idx + 1 < 15 ? 'Next Question →' : '🏆 See My Pika Trophy!',
+          custom_id: `pika:next:${session.id}:${session.idx}`
+        },
+        {
+          type: 2,
+          style: 5,
+          label: '🌐 Play Full Visual App',
+          url: baseUrl
+        }
+      ]
+    });
+  }
+
+  return { embeds: [embed], components };
+}
+
+function buildResultMessage(session, baseUrl) {
+  const capOk = session.questions.slice(0, 5).filter((q, i) => session.answers[i] === q.ans).length;
+  const flgOk = session.questions.slice(5, 10).filter((q, i) => session.answers[i + 5] === q.ans).length;
+  const picOk = session.questions.slice(10, 15).filter((q, i) => session.answers[i + 10] === q.ans).length;
+  const totalOk = capOk + flgOk + picOk;
+  const pct = Math.round((totalOk / 15) * 100);
+
+  const rank = totalOk >= 13 ? '👑 Pika Geo Master!'
+    : totalOk >= 10 ? '⚡ Volt Navigator!'
+    : totalOk >= 7 ? '🧭 Thunder Scout!'
+    : '🌟 Pika Spark Explorer!';
+
+  const grid = (s, e) => session.questions.slice(s, e).map((q, k) => session.answers[s + k] === q.ans ? '🟩' : '🟥').join('');
+  const top5 = leaderboard.slice(0, 5).map((r, i) => {
+    const m = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `**#${i + 1}**`;
+    return `${m} **${r.name}** — ${r.score}/15 (${r.pts} ⚡)`;
+  }).join('\n');
+
+  return {
+    embeds: [{
+      author: { name: 'Pika TOON Geo · Final Trophy Card', icon_url: `${baseUrl}/assets/pika-icon.jpg` },
+      title: `${rank} — ${totalOk}/15 (${pct}%)`,
+      description: `Way to go, **${session.username}**! You earned **${session.pts} ⚡ Volt Points** (Best Streak: **${session.bestStreak}×**)!`,
+      color: 0xF6C324,
+      thumbnail: { url: `${baseUrl}/assets/pika-icon.jpg` },
+      image: { url: `${baseUrl}/assets/pika-bg.jpg` },
+      fields: [
+        { name: `🏛️ Capitals (${capOk}/5)`, value: grid(0, 5), inline: true },
+        { name: `🚩 Flags (${flgOk}/5)`, value: grid(5, 10), inline: true },
+        { name: `🖼️ Landmarks (${picOk}/5)`, value: grid(10, 15), inline: true },
+        { name: '🏆 Server Leaderboard', value: top5 || 'No scores yet!', inline: false }
+      ]
+    }],
+    components: [{
+      type: 1,
+      components: [
+        { type: 2, style: 1, label: '⚡ Play Fresh 15 Qs', custom_id: 'pika:new:shuffle' },
+        { type: 2, style: 5, label: '🎮 Open Full Visual App', url: baseUrl }
+      ]
+    }]
+  };
+}
+
+function buildLeaderboardMessage(baseUrl) {
+  const rows = leaderboard.slice(0, 10).map((r, i) => {
+    const m = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `**#${i + 1}**`;
+    return `${m} **${r.name}** — ${r.score}/15 (${r.pct}%) · **${r.pts} ⚡**`;
+  }).join('\n');
+
+  return {
+    embeds: [{
+      author: { name: 'Pika TOON Geo · Server Standings', icon_url: `${baseUrl}/assets/pika-icon.jpg` },
+      title: '🏆 Top World Geography Explorers',
+      description: rows || 'No scores yet — run `/pikaquiz` to set the first high score!',
+      color: 0xF6C324,
+      thumbnail: { url: `${baseUrl}/assets/pika-icon.jpg` }
+    }],
+    components: [{
+      type: 1,
+      components: [
+        { type: 2, style: 1, label: '⚡ Start 15-Question Quiz', custom_id: 'pika:new:classic' },
+        { type: 2, style: 5, label: '🌐 Play in Browser', url: baseUrl }
+      ]
+    }]
+  };
+}
+
+async function registerDiscordCommands() {
+  if (!DISCORD_BOT_TOKEN || !DISCORD_CLIENT_ID) {
+    console.log('ℹ️  Skipping Discord slash-command auto-registration (set DISCORD_BOT_TOKEN & DISCORD_CLIENT_ID in Railway Variables).');
+    return;
+  }
+  const headers = {
+    Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+    'Content-Type': 'application/json'
+  };
+  try {
+    // Instant guild registration for user's Discord server (e.g., "toon") if DISCORD_GUILD_ID is set
+    if (DISCORD_GUILD_ID) {
+      const gRes = await fetch(`https://discord.com/api/v10/applications/${DISCORD_CLIENT_ID}/guilds/${DISCORD_GUILD_ID}/commands`, {
+        method: 'PUT', headers, body: JSON.stringify(SLASH_COMMANDS)
+      });
+      console.log(gRes.ok ? `✅ Registered /pikaquiz & /pikaleaderboard instantly in guild ${DISCORD_GUILD_ID}` : `⚠️ Guild command registration status: ${gRes.status}`);
+    }
+    // Global command registration (works in any server where the app is installed)
+    const res = await fetch(`https://discord.com/api/v10/applications/${DISCORD_CLIENT_ID}/commands`, {
+      method: 'PUT', headers, body: JSON.stringify(SLASH_COMMANDS)
+    });
+    console.log(res.ok ? '✅ Registered global /pikaquiz & /pikaleaderboard Discord commands!' : `⚠️ Global command registration status: ${res.status}`);
+  } catch (err) {
+    console.error('⚠️ Command registration error:', err.message);
+  }
+}
+
+function renderSetupHtml(req) {
+  const baseUrl = getPublicBaseUrl(req);
+  const domainOnly = baseUrl.replace(/^https?:\/\//, '');
+  const inviteUrl = DISCORD_CLIENT_ID
+    ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(DISCORD_CLIENT_ID)}&scope=bot%20applications.commands&permissions=2048`
+    : '';
+  const check = (ok, name, hint) => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-radius:12px;background:${ok ? '#DFF4E9' : '#FFF5CC'};border:1.5px solid ${ok ? '#298A5B' : '#E5B93A'};margin-bottom:8px;">
+      <div><strong>${ok ? '✅' : '⬜'} ${name}</strong><div style="font-size:12px;color:#4A5D6E;">${hint}</div></div>
+      <span style="font-weight:800;font-size:12px;color:${ok ? '#1B6340' : '#7C5100'};">${ok ? 'CONFIGURED' : 'MISSING'}</span>
+    </div>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <title>Pika TOON Geo — Discord Server Setup</title>
+  <link rel="icon" type="image/jpeg" href="/assets/pika-icon.jpg"/>
+  <style>
+    body{font-family:system-ui,-apple-system,sans-serif;background:#F2F8FD;color:#1E2B37;margin:0;padding:24px;}
+    .box{max-width:700px;margin:0 auto;background:#FFFDF6;border:2px solid #DFD5BC;border-radius:24px;padding:28px;box-shadow:0 12px 30px rgba(26,43,66,0.1);}
+    code{background:#EEF3F8;padding:3px 8px;border-radius:8px;font-family:ui-monospace,monospace;font-size:13px;}
+    .btn{display:inline-block;padding:12px 22px;border-radius:999px;font-weight:800;text-decoration:none;margin-right:8px;margin-top:8px;}
+    .btn-discord{background:#5865F2;color:#FFF;}
+    .btn-gold{background:#F6C324;color:#2C1D00;}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px;">
+      <img src="/assets/pika-icon.jpg" alt="icon" style="width:58px;height:58px;border-radius:16px;border:2px solid #C88C06;"/>
+      <div>
+        <h1 style="margin:0;font-size:24px;">⚡ Pika TOON Geo — Discord Setup</h1>
+        <p style="margin:4px 0 0;color:#4A5D6E;">Connect your Railway deployment to your <strong>toon</strong> Discord server</p>
+      </div>
+    </div>
+
+    <h3>1. Railway Environment Variables Status</h3>
+    ${check(Boolean(DISCORD_CLIENT_ID), 'DISCORD_CLIENT_ID', 'Discord Portal → General Information → Application ID')}
+    ${check(Boolean(DISCORD_PUBLIC_KEY), 'DISCORD_PUBLIC_KEY', 'Discord Portal → General Information → Public Key (required for /pikaquiz)')}
+    ${check(Boolean(DISCORD_BOT_TOKEN), 'DISCORD_BOT_TOKEN', 'Discord Portal → Bot → Token (auto-registers /pikaquiz & /pikaleaderboard)')}
+    ${check(Boolean(DISCORD_CLIENT_SECRET), 'DISCORD_CLIENT_SECRET', 'Discord Portal → OAuth2 → Client Secret (for embedded Discord Activity login)')}
+    ${check(Boolean(DISCORD_GUILD_ID), 'DISCORD_GUILD_ID (Optional)', 'Your "toon" Server ID for instant slash-command updates')}
+
+    <h3>2. Paste These URLs into Discord Developer Portal</h3>
+    <p><strong>Interactions Endpoint URL</strong> (<em>General Information</em>):<br/><code>${baseUrl}/api/interactions</code></p>
+    <p><strong>Activity URL Mapping</strong> (<em>Activities → URL Mappings → Prefix /</em>):<br/><code>${domainOnly}</code></p>
+
+    <h3>3. Invite to Your Discord Server (toon)</h3>
+    ${inviteUrl
+      ? `<a class="btn btn-discord" href="${inviteUrl}" target="_blank" rel="noopener">➕ Add Pika TOON Geo to Server (toon)</a>`
+      : `<p style="color:#BA321D;font-weight:700;">Add <code>DISCORD_CLIENT_ID</code> in Railway Variables, then refresh this page for your 1-click Invite button!</p>`}
+    <a class="btn btn-gold" href="/">🎮 Play Pika TOON Geo Now</a>
+  </div>
+</body>
+</html>`;
+}
+
 const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = urlObj.pathname;
 
-  // CORS preflight
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
@@ -99,7 +435,14 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Public Discord Activity config (Client ID only — never secret!)
+  // Interactive Discord Server Setup & 1-Click Invite Helper
+  if (pathname === '/setup' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(renderSetupHtml(req));
+    return;
+  }
+
+  // Public Discord Activity config
   if (pathname === '/api/config' && req.method === 'GET') {
     sendJson(res, 200, {
       appName: 'Pika TOON Geo',
@@ -112,16 +455,13 @@ const server = http.createServer(async (req, res) => {
   // Discord Embedded App SDK OAuth2 token exchange
   if (pathname === '/api/token' && req.method === 'POST') {
     if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET) {
-      sendJson(res, 503, { error: 'Set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in Railway variables to enable Discord OAuth2.' });
+      sendJson(res, 503, { error: 'Set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in Railway variables.' });
       return;
     }
     try {
       const raw = await readBody(req);
       const { code } = JSON.parse(raw.toString('utf8') || '{}');
-      if (!code) {
-        sendJson(res, 400, { error: 'Missing OAuth2 code' });
-        return;
-      }
+      if (!code) { sendJson(res, 400, { error: 'Missing OAuth2 code' }); return; }
       const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -133,18 +473,15 @@ const server = http.createServer(async (req, res) => {
         })
       });
       const data = await tokenRes.json();
-      if (!tokenRes.ok) {
-        sendJson(res, tokenRes.status, { error: data.error_description || 'Discord token exchange failed' });
-        return;
-      }
+      if (!tokenRes.ok) { sendJson(res, tokenRes.status, { error: data.error_description || 'Token exchange failed' }); return; }
       sendJson(res, 200, { access_token: data.access_token });
-    } catch (err) {
+    } catch (_) {
       sendJson(res, 500, { error: 'Token exchange error' });
     }
     return;
   }
 
-  // Optional Discord Interactions HTTP Webhook (/api/interactions)
+  // Discord Interactions Webhook (/api/interactions) — Slash Commands + Clickable A/B/C/D Buttons!
   if (pathname === '/api/interactions' && req.method === 'POST') {
     try {
       const raw = await readBody(req);
@@ -155,22 +492,100 @@ const server = http.createServer(async (req, res) => {
         res.end('Invalid request signature');
         return;
       }
+
       const interaction = JSON.parse(raw.toString('utf8'));
-      // Type 1 = Discord PING verification
+      const baseUrl = getPublicBaseUrl(req);
+      const userObj = (interaction.member && interaction.member.user) || interaction.user || {};
+      const username = (interaction.member && interaction.member.nick) || userObj.global_name || userObj.username || 'Pika Explorer';
+
+      // Type 1: Discord PING
       if (interaction.type === 1) {
         sendJson(res, 200, { type: 1 });
         return;
       }
-      // Type 2 = Application Command (e.g. /pikaquiz) -> Type 12 launches the Embedded Activity!
+
+      // Type 2: Slash Command (/pikaquiz, /pikaleaderboard)
       if (interaction.type === 2) {
-        sendJson(res, 200, {
-          type: 4,
-          data: {
-            content: '⚡ **Pika TOON Geo** — 15-Question World Quiz (5 Capitals · 5 Flags · 5 Landmarks)!\nClick **Launch Activity** in your Discord channel or play directly at your Railway URL!'
-          }
-        });
+        const cmdName = interaction.data && interaction.data.name;
+        if (cmdName === 'pikaleaderboard') {
+          sendJson(res, 200, { type: 4, data: buildLeaderboardMessage(baseUrl) });
+          return;
+        }
+        const modeOpt = (interaction.data && interaction.data.options || []).find(o => o.name === 'mode');
+        const shuffle = modeOpt && modeOpt.value === 'shuffle';
+        const session = createDiscordSession(userObj.id, username, shuffle);
+        sendJson(res, 200, { type: 4, data: buildQuestionMessage(session, baseUrl, null) });
         return;
       }
+
+      // Type 3: Button Click (A/B/C/D answer, Next Question, or New Quiz)
+      if (interaction.type === 3) {
+        const cid = (interaction.data && interaction.data.custom_id) || '';
+        const parts = cid.split(':');
+
+        if (parts[0] === 'pika' && parts[1] === 'new') {
+          const session = createDiscordSession(userObj.id, username, parts[2] === 'shuffle');
+          sendJson(res, 200, { type: 4, data: buildQuestionMessage(session, baseUrl, null) });
+          return;
+        }
+
+        if (parts[0] === 'pika' && parts[1] === 'ans') {
+          const [, , sid, qIdxStr, optIdxStr] = parts;
+          const session = discordSessions.get(sid);
+          const qIdx = Number(qIdxStr);
+          const optIdx = Number(optIdxStr);
+          if (!session) {
+            sendJson(res, 200, { type: 4, data: { flags: 64, content: '⚡ That quiz session expired! Run `/pikaquiz` to start a fresh 15-question game!' } });
+            return;
+          }
+          if (userObj.id && session.userId !== String(userObj.id)) {
+            sendJson(res, 200, { type: 4, data: { flags: 64, content: `⚡ This quiz belongs to **${session.username}**! Type \`/pikaquiz\` to start your own 15-question game!` } });
+            return;
+          }
+          if (session.answers[qIdx] === undefined && qIdx === session.idx) {
+            const q = session.questions[qIdx];
+            session.answers[qIdx] = optIdx;
+            if (optIdx === q.ans) {
+              session.streak += 1;
+              if (session.streak > session.bestStreak) session.bestStreak = session.streak;
+              const mult = session.streak >= 5 ? 3 : (session.streak >= 3 ? 2 : 1);
+              session.pts += 100 * mult;
+            } else {
+              session.streak = 0;
+            }
+            session.updatedAt = Date.now();
+          }
+          sendJson(res, 200, { type: 7, data: buildQuestionMessage(session, baseUrl, session.answers[qIdx]) });
+          return;
+        }
+
+        if (parts[0] === 'pika' && parts[1] === 'next') {
+          const [, , sid] = parts;
+          const session = discordSessions.get(sid);
+          if (!session) {
+            sendJson(res, 200, { type: 4, data: { flags: 64, content: '⚡ Session expired! Run `/pikaquiz` to start a new game!' } });
+            return;
+          }
+          if (userObj.id && session.userId !== String(userObj.id)) {
+            sendJson(res, 200, { type: 4, data: { flags: 64, content: `⚡ Only **${session.username}** can advance this quiz — run \`/pikaquiz\` to play your own!` } });
+            return;
+          }
+          if (session.idx + 1 < 15) {
+            session.idx += 1;
+            session.updatedAt = Date.now();
+            sendJson(res, 200, { type: 7, data: buildQuestionMessage(session, baseUrl, null) });
+          } else {
+            if (!session.finished) {
+              session.finished = true;
+              const totalOk = session.questions.filter((q, i) => session.answers[i] === q.ans).length;
+              addLeaderboardScore(session.username, totalOk, session.pts, 'discord');
+            }
+            sendJson(res, 200, { type: 7, data: buildResultMessage(session, baseUrl) });
+          }
+          return;
+        }
+      }
+
       sendJson(res, 200, { type: 1 });
     } catch (_) {
       sendJson(res, 400, { error: 'Malformed interaction payload' });
@@ -189,15 +604,8 @@ const server = http.createServer(async (req, res) => {
     try {
       const raw = await readBody(req);
       const payload = JSON.parse(raw.toString('utf8') || '{}');
-      const name = String(payload.name || 'Pika Explorer').trim().slice(0, 24) || 'Pika Explorer';
-      const score = Math.max(0, Math.min(15, Number(payload.score) || 0));
-      const pts = Math.max(0, Math.min(5000, Number(payload.pts) || 0));
-      const pct = Math.round((score / 15) * 100);
-      const source = payload.source === 'discord' ? 'discord' : 'web';
-      leaderboard.push({ name, score, pts, pct, source, at: Date.now() });
-      leaderboard.sort((a, b) => b.pts - a.pts || b.score - a.score);
-      if (leaderboard.length > 50) leaderboard.length = 50;
-      sendJson(res, 201, { ok: true, scores: leaderboard.slice(0, 10) });
+      const top = addLeaderboardScore(payload.name, payload.score, payload.pts, payload.source);
+      sendJson(res, 201, { ok: true, scores: top });
     } catch (_) {
       sendJson(res, 400, { error: 'Invalid score payload' });
     }
@@ -205,8 +613,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Static File Serving (with Discord Activity iframe headers)
-  let relPath = pathname === '/' ? '/index.html' : pathname;
-  // Normalize safely inside PUBLIC_DIR
+  const relPath = pathname === '/' ? '/index.html' : pathname;
   const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
   const filePath = path.join(PUBLIC_DIR, safePath);
 
@@ -226,7 +633,7 @@ const server = http.createServer(async (req, res) => {
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
     res.writeHead(200, {
       'Content-Type': mime,
-      'Cache-Control': ext === '.jpg' || ext === '.png' ? 'public, max-age=86400' : 'no-cache',
+      'Cache-Control': (ext === '.jpg' || ext === '.png') ? 'public, max-age=86400' : 'no-cache',
       'Content-Security-Policy': "frame-ancestors 'self' https://discord.com https://*.discord.com https://*.discordsays.com;"
     });
     fs.createReadStream(filePath).pipe(res);
@@ -235,4 +642,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`⚡ Pika TOON Geo running on http://0.0.0.0:${PORT}`);
+  registerDiscordCommands();
 });
