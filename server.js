@@ -23,10 +23,10 @@ const QUIZ_DATA = dataCtx.window.PIKA_GEO_DATA;
 
 // Active Discord chat quiz sessions keyed by sessionId (auto-pruned after 2 hours)
 const discordSessions = new Map();
-// Per-player non-repeating decks keyed by `${userId}:${mode}` so players cycle through all 120 questions without repeats!
+// Per-player non-repeating decks keyed by `${userId}:${mode}` so players cycle through all 450 questions without repeats!
 const playerDecks = new Map();
 
-// Shared Railway Server Leaderboard (Web + Discord /pikaquiz)
+// Shared Railway Server Leaderboard (Web + Discord /pikageoquiz)
 const leaderboard = [
   { name: 'PikaScout', score: 15, pts: 1950, pct: 100, source: 'discord', at: Date.now() - 3600000 },
   { name: 'VoltExplorer', score: 13, pts: 1580, pct: 87, source: 'discord', at: Date.now() - 2400000 },
@@ -35,8 +35,8 @@ const leaderboard = [
 
 const SLASH_COMMANDS = [
   {
-    name: 'pikaquiz',
-    description: '⚡ Start a fresh 15-question Pika TOON Geo quiz from 120 world questions (5 Capitals, 5 Flags, 5 Landmarks)!',
+    name: 'pikageoquiz',
+    description: '⚡ Play a 15-question world geo quiz from 450 questions (5 Capitals, 5 Flags, 5 Landmarks)!',
     options: [
       {
         name: 'mode',
@@ -44,9 +44,9 @@ const SLASH_COMMANDS = [
         type: 3, // STRING
         required: false,
         choices: [
-          { name: 'All 120 World Mix (Fresh Cycle)', value: 'fresh' },
-          { name: 'Starter Mix (60 Qs · Easy–Medium)', value: 'easy' },
-          { name: 'Bee Pro Mix (60 Qs · Hard–Champion)', value: 'hard' }
+          { name: 'All 450 World Mix (30 Fresh Games)', value: 'fresh' },
+          { name: 'Starter Mix (Easy–Medium)', value: 'easy' },
+          { name: 'Bee Pro Mix (Hard–Champion)', value: 'hard' }
         ]
       }
     ]
@@ -372,7 +372,7 @@ function buildLeaderboardMessage(baseUrl) {
     embeds: [{
       author: { name: 'Pika TOON Geo · Server Standings', icon_url: `${baseUrl}/assets/pika-icon.jpg` },
       title: '🏆 Top World Geography Explorers',
-      description: rows || 'No scores yet — run `/pikaquiz` to set the first high score!',
+      description: rows || 'No scores yet — run `/pikageoquiz` to set the first high score!',
       color: 0xF6C324,
       thumbnail: { url: `${baseUrl}/assets/pika-icon.jpg` }
     }],
@@ -401,13 +401,13 @@ async function registerDiscordCommands() {
       const gRes = await fetch(`https://discord.com/api/v10/applications/${DISCORD_CLIENT_ID}/guilds/${DISCORD_GUILD_ID}/commands`, {
         method: 'PUT', headers, body: JSON.stringify(SLASH_COMMANDS)
       });
-      console.log(gRes.ok ? `✅ Registered /pikaquiz & /pikaleaderboard instantly in guild ${DISCORD_GUILD_ID}` : `⚠️ Guild command registration status: ${gRes.status}`);
+      console.log(gRes.ok ? `✅ Registered /pikageoquiz & /pikaleaderboard instantly in guild ${DISCORD_GUILD_ID}` : `⚠️ Guild command registration status: ${gRes.status}`);
     }
     // Global command registration (works in any server where the app is installed)
     const res = await fetch(`https://discord.com/api/v10/applications/${DISCORD_CLIENT_ID}/commands`, {
       method: 'PUT', headers, body: JSON.stringify(SLASH_COMMANDS)
     });
-    console.log(res.ok ? '✅ Registered global /pikaquiz & /pikaleaderboard Discord commands!' : `⚠️ Global command registration status: ${res.status}`);
+    console.log(res.ok ? '✅ Registered global /pikageoquiz & /pikaleaderboard Discord commands!' : `⚠️ Global command registration status: ${res.status}`);
   } catch (err) {
     console.error('⚠️ Command registration error:', err.message);
   }
@@ -452,8 +452,8 @@ function renderSetupHtml(req) {
 
     <h3>1. Railway Environment Variables Status</h3>
     ${check(Boolean(DISCORD_CLIENT_ID), 'DISCORD_CLIENT_ID', 'Discord Portal → General Information → Application ID')}
-    ${check(Boolean(DISCORD_PUBLIC_KEY), 'DISCORD_PUBLIC_KEY', 'Discord Portal → General Information → Public Key (required for /pikaquiz)')}
-    ${check(Boolean(DISCORD_BOT_TOKEN), 'DISCORD_BOT_TOKEN', 'Discord Portal → Bot → Token (auto-registers /pikaquiz & /pikaleaderboard)')}
+    ${check(Boolean(DISCORD_PUBLIC_KEY), 'DISCORD_PUBLIC_KEY', 'Discord Portal → General Information → Public Key (required for /pikageoquiz)')}
+    ${check(Boolean(DISCORD_BOT_TOKEN), 'DISCORD_BOT_TOKEN', 'Discord Portal → Bot → Token (auto-registers /pikageoquiz & /pikaleaderboard)')}
     ${check(Boolean(DISCORD_CLIENT_SECRET), 'DISCORD_CLIENT_SECRET', 'Discord Portal → OAuth2 → Client Secret (for embedded Discord Activity login)')}
     ${check(Boolean(DISCORD_GUILD_ID), 'DISCORD_GUILD_ID (Optional)', 'Your "toon" Server ID for instant slash-command updates')}
 
@@ -560,7 +560,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // Type 2: Slash Command (/pikaquiz, /pikaleaderboard)
+      // Type 2: Slash Command (/pikageoquiz, /pikaleaderboard)
       if (interaction.type === 2) {
         const cmdName = interaction.data && interaction.data.name;
         if (cmdName === 'pikaleaderboard') {
@@ -591,11 +591,11 @@ const server = http.createServer(async (req, res) => {
           const qIdx = Number(qIdxStr);
           const optIdx = Number(optIdxStr);
           if (!session) {
-            sendJson(res, 200, { type: 4, data: { flags: 64, content: '⚡ That quiz session expired! Run `/pikaquiz` to start a fresh 15-question game!' } });
+            sendJson(res, 200, { type: 4, data: { flags: 64, content: '⚡ That quiz session expired! Run `/pikageoquiz` to start a fresh 15-question game!' } });
             return;
           }
           if (userObj.id && session.userId !== String(userObj.id)) {
-            sendJson(res, 200, { type: 4, data: { flags: 64, content: `⚡ This quiz belongs to **${session.username}**! Type \`/pikaquiz\` to start your own 15-question game!` } });
+            sendJson(res, 200, { type: 4, data: { flags: 64, content: `⚡ This quiz belongs to **${session.username}**! Type \`/pikageoquiz\` to start your own 15-question game!` } });
             return;
           }
           if (session.answers[qIdx] === undefined && qIdx === session.idx) {
@@ -619,11 +619,11 @@ const server = http.createServer(async (req, res) => {
           const [, , sid] = parts;
           const session = discordSessions.get(sid);
           if (!session) {
-            sendJson(res, 200, { type: 4, data: { flags: 64, content: '⚡ Session expired! Run `/pikaquiz` to start a new game!' } });
+            sendJson(res, 200, { type: 4, data: { flags: 64, content: '⚡ Session expired! Run `/pikageoquiz` to start a new game!' } });
             return;
           }
           if (userObj.id && session.userId !== String(userObj.id)) {
-            sendJson(res, 200, { type: 4, data: { flags: 64, content: `⚡ Only **${session.username}** can advance this quiz — run \`/pikaquiz\` to play your own!` } });
+            sendJson(res, 200, { type: 4, data: { flags: 64, content: `⚡ Only **${session.username}** can advance this quiz — run \`/pikageoquiz\` to play your own!` } });
             return;
           }
           if (session.idx + 1 < 15) {

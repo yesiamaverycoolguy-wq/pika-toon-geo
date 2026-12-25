@@ -64,7 +64,7 @@
     } catch (_) {}
   }
 
-  const DECK_KEY = 'pika_toon_geo_deck_v2';
+  const DECK_KEY = 'pika_toon_geo_deck_v3';
 
   function shuffleIds(arr) {
     const c = arr.slice();
@@ -189,29 +189,29 @@
             <img src="assets/pika-icon.jpg" alt="Pika TOON Geo mascot icon" />
           </div>
           <div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-            <span class="pill pill-gold">⚡ 120-QUESTION WORLD DECK</span>
-            <span class="pill pill-leaf mono">🌍 Explored: ${explored} / 120</span>
+            <span class="pill pill-gold">⚡ 450-QUESTION WORLD DECK</span>
+            <span class="pill pill-leaf mono">🌍 Explored: ${explored} / 450</span>
           </div>
           <h1 class="lobby-title">Pika TOON Geo!</h1>
           <p style="color:var(--ink-2); font-size:1rem; max-width:500px; margin:0 auto;">
-            Every game deals <strong>15 fresh unseen questions</strong> from a 120-question world deck (40 Capitals, 40 Flags, 40 Landmarks) — 8 full games with zero repeats!
+            Every game deals <strong>15 fresh unseen questions</strong> from a 450-question world vocabulary (150 Capitals, 150 Flags, 150 Landmarks) — 30 full games with zero repeats!
           </p>
 
           <div class="round-chips">
             <div class="round-chip">
               <div class="round-chip-emoji">🏛️</div>
               <div class="round-chip-num">5 Capitals</div>
-              <div class="round-chip-sub">From 40 World Capitals</div>
+              <div class="round-chip-sub">From 150 World Capitals</div>
             </div>
             <div class="round-chip">
               <div class="round-chip-emoji">🚩</div>
               <div class="round-chip-num">5 Flags</div>
-              <div class="round-chip-sub">From 40 World Flags</div>
+              <div class="round-chip-sub">From 150 World Flags</div>
             </div>
             <div class="round-chip">
               <div class="round-chip-emoji">🖼️</div>
               <div class="round-chip-num">5 Landmarks</div>
-              <div class="round-chip-sub">From 40 World Wonders</div>
+              <div class="round-chip-sub">From 150 World Wonders</div>
             </div>
           </div>
 
@@ -257,7 +257,7 @@
     if (q.flag) {
       visualHtml = `
         <div class="visual-stage">
-          <div class="flag-frame">${DATA.renderFlagSvg(q.flag)}</div>
+          <div class="flag-frame"><img src="assets/cards/flag-${esc(q.flag)}.png" alt="World flag" class="flag-svg" /></div>
           <div style="font-size:0.8rem; font-weight:800; color:var(--ink-3); margin-top:8px;">Spot the country that flies this flag!</div>
         </div>
       `;
@@ -266,7 +266,7 @@
         <div class="visual-stage">
           <div class="postcard-frame">
             <span class="postcard-stamp">PIKA POSTCARD</span>
-            ${DATA.renderPictureSvg(q.pic)}
+            <img src="assets/cards/pic-${esc(q.pic)}.png" alt="Famous world landmark" class="postcard-svg" />
           </div>
           <div style="font-size:0.8rem; font-weight:800; color:var(--ink-3); margin-top:8px;">Where in the world is this famous landmark?</div>
         </div>

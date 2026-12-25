@@ -3,7 +3,7 @@
 A cartoon **15-question World Geography Discord App** ready to deploy on **Railway** and add straight to your **`toon`** Discord server!
 
 Works **TWO ways inside Discord**:
-1. **Interactive `/pikaquiz` & `/pikaleaderboard` Slash Commands** right in Discord text channels — complete with Pikachu-gold embeds, crisp PNG flag & landmark images, clickable **A / B / C / D** buttons, Volt Streak multipliers, and a shared server leaderboard!
+1. **Interactive `/pikageoquiz` & `/pikaleaderboard` Slash Commands** right in Discord text channels — complete with Pikachu-gold embeds, crisp PNG flag & landmark images, clickable **A / B / C / D** buttons, Volt Streak multipliers, and a shared server leaderboard!
 2. **Embedded Discord Activity** (full visual Pikachu explorer background, sound effects, and animations inside any Discord voice/text channel) + standalone web app!
 
 ## Deploy to Your Discord Server (`toon`) in 3 Steps
@@ -15,7 +15,7 @@ Works **TWO ways inside Discord**:
 ### Step 2: Create Your Discord App & Copy 4 Keys into Railway
 1. Open [discord.com/developers/applications](https://discord.com/developers/applications) → **New Application** → name it **`Pika TOON Geo`**.
 2. Upload **`public/assets/pika-icon.jpg`** as the **App Icon**.
-3. Copy these into **Railway → Variables** (Railway auto-restarts and registers `/pikaquiz` & `/pikaleaderboard` automatically!):
+3. Copy these into **Railway → Variables** (Railway auto-restarts and registers `/pikageoquiz` & `/pikaleaderboard` automatically!):
    - `DISCORD_CLIENT_ID` (*General Information → Application ID*)
    - `DISCORD_PUBLIC_KEY` (*General Information → Public Key*)
    - `DISCORD_BOT_TOKEN` (*Bot → Reset Token*)
@@ -30,4 +30,4 @@ Works **TWO ways inside Discord**:
    ```
    and click **Save Changes** (Discord immediately verifies our Ed25519 signature!).
 3. *(Optional for Full-Screen Activity)* Under **Activities → URL Mappings**, map Prefix `/` to `<your-railway-domain>` (without `https://`) and enable Activities.
-4. Head to your **`toon`** Discord server and type **`/pikaquiz`**! ⚡
+4. Head to your **`toon`** Discord server and type **`/pikageoquiz`**! ⚡
