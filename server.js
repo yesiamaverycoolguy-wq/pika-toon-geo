@@ -21,6 +21,20 @@ vm.createContext(dataCtx);
 vm.runInContext(fs.readFileSync(path.join(PUBLIC_DIR, 'data.js'), 'utf8'), dataCtx, { filename: 'data.js' });
 const QUIZ_DATA = dataCtx.window.PIKA_GEO_DATA;
 
+// Preload all 300 pre-rendered flag & landmark PNG cards (~2.6 MB total) into RAM so
+// Discord interaction responses can attach them directly (zero external proxy failures!)
+const CARDS_DIR = path.join(PUBLIC_DIR, 'assets', 'cards');
+const cardBuffers = new Map();
+try {
+  for (const fname of fs.readdirSync(CARDS_DIR)) {
+    if (fname.endsWith('.png')) {
+      cardBuffers.set(fname, fs.readFileSync(path.join(CARDS_DIR, fname)));
+    }
+  }
+} catch (err) {
+  console.warn('⚠️ Could not preload card PNGs:', err.message);
+}
+
 // Active Discord chat quiz sessions keyed by sessionId (auto-pruned after 2 hours)
 const discordSessions = new Map();
 // Per-player non-repeating decks keyed by `${userId}:${mode}` so players cycle through all 450 questions without repeats!
@@ -80,12 +94,41 @@ function getPublicBaseUrl(req) {
 }
 
 function sendJson(res, status, data) {
-  const body = JSON.stringify(data);
+  const body = Buffer.from(JSON.stringify(data), 'utf8');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type'
+  });
+  res.end(body);
+}
+
+function sendDiscordResponse(res, payload, attachment) {
+  if (!attachment || !attachment.buffer) {
+    sendJson(res, 200, payload);
+    return;
+  }
+  const boundary = `----PikaToonGeo${crypto.randomBytes(8).toString('hex')}`;
+  const jsonPart = Buffer.from(
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="payload_json"\r\n` +
+    `Content-Type: application/json\r\n\r\n` +
+    `${JSON.stringify(payload)}\r\n`,
+    'utf8'
+  );
+  const fileHeader = Buffer.from(
+    `--${boundary}\r\n` +
+    `Content-Disposition: form-data; name="files[0]"; filename="${attachment.filename}"\r\n` +
+    `Content-Type: ${attachment.contentType || 'image/png'}\r\n\r\n`,
+    'utf8'
+  );
+  const closing = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+  const body = Buffer.concat([jsonPart, fileHeader, attachment.buffer, closing]);
+  res.writeHead(200, {
+    'Content-Type': `multipart/form-data; boundary=${boundary}`,
+    'Content-Length': body.length
   });
   res.end(body);
 }
@@ -271,10 +314,18 @@ function buildQuestionMessage(session, baseUrl, revealedIdx) {
     }
   };
 
-  if (q.flag) {
-    embed.image = { url: `${baseUrl}/assets/cards/flag-${q.flag}.png` };
-  } else if (q.pic) {
-    embed.image = { url: `${baseUrl}/assets/cards/pic-${q.pic}.png` };
+  let attachment = null;
+  const cardKey = q.flag ? `flag-${q.flag}.png` : (q.pic ? `pic-${q.pic}.png` : null);
+  if (cardKey) {
+    const buf = cardBuffers.get(cardKey);
+    if (buf && buf.length < 120000) {
+      // Spoiler-free, unique filename per question/reveal so Discord never serves a stale or dropped proxy image!
+      const uploadName = `pika-card-q${session.idx + 1}-${revealed ? 'rev' : 'ask'}.png`;
+      embed.image = { url: `attachment://${uploadName}` };
+      attachment = { filename: uploadName, contentType: 'image/png', buffer: buf };
+    } else {
+      embed.image = { url: `${baseUrl}/assets/cards/${cardKey}` };
+    }
   }
 
   const optButtons = q.opts.map((opt, i) => {
@@ -316,7 +367,12 @@ function buildQuestionMessage(session, baseUrl, revealedIdx) {
     });
   }
 
-  return { embeds: [embed], components };
+  const data = {
+    embeds: [embed],
+    components,
+    attachments: attachment ? [{ id: 0, filename: attachment.filename }] : []
+  };
+  return { data, attachment };
 }
 
 function buildResultMessage(session, baseUrl) {
@@ -352,6 +408,7 @@ function buildResultMessage(session, baseUrl) {
         { name: '🏆 Server Leaderboard', value: top5 || 'No scores yet!', inline: false }
       ]
     }],
+    attachments: [],
     components: [{
       type: 1,
       components: [
@@ -486,8 +543,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Railway Healthcheck
-  if (pathname === '/health') {
-    sendJson(res, 200, { ok: true, app: 'Pika TOON Geo', uptime: Math.round(process.uptime()) });
+  if (pathname === '/health' || pathname === '/api/health') {
+    sendJson(res, 200, {
+      ok: true,
+      app: 'Pika TOON Geo',
+      questions: QUIZ_DATA.capitals.length + QUIZ_DATA.flags.length + QUIZ_DATA.landmarks.length,
+      cardsLoaded: cardBuffers.size,
+      uptime: Math.round(process.uptime())
+    });
     return;
   }
 
@@ -570,7 +633,8 @@ const server = http.createServer(async (req, res) => {
         const modeOpt = (interaction.data && interaction.data.options || []).find(o => o.name === 'mode');
         const mode = (modeOpt && modeOpt.value) || 'fresh';
         const session = createDiscordSession(userObj.id, username, mode);
-        sendJson(res, 200, { type: 4, data: buildQuestionMessage(session, baseUrl, null) });
+        const msg = buildQuestionMessage(session, baseUrl, null);
+        sendDiscordResponse(res, { type: 4, data: msg.data }, msg.attachment);
         return;
       }
 
@@ -581,7 +645,8 @@ const server = http.createServer(async (req, res) => {
 
         if (parts[0] === 'pika' && parts[1] === 'new') {
           const session = createDiscordSession(userObj.id, username, parts[2] || 'fresh');
-          sendJson(res, 200, { type: 4, data: buildQuestionMessage(session, baseUrl, null) });
+          const msg = buildQuestionMessage(session, baseUrl, null);
+          sendDiscordResponse(res, { type: 4, data: msg.data }, msg.attachment);
           return;
         }
 
@@ -611,7 +676,8 @@ const server = http.createServer(async (req, res) => {
             }
             session.updatedAt = Date.now();
           }
-          sendJson(res, 200, { type: 7, data: buildQuestionMessage(session, baseUrl, session.answers[qIdx]) });
+          const msg = buildQuestionMessage(session, baseUrl, session.answers[qIdx]);
+          sendDiscordResponse(res, { type: 7, data: msg.data }, msg.attachment);
           return;
         }
 
@@ -629,7 +695,8 @@ const server = http.createServer(async (req, res) => {
           if (session.idx + 1 < 15) {
             session.idx += 1;
             session.updatedAt = Date.now();
-            sendJson(res, 200, { type: 7, data: buildQuestionMessage(session, baseUrl, null) });
+            const msg = buildQuestionMessage(session, baseUrl, null);
+            sendDiscordResponse(res, { type: 7, data: msg.data }, msg.attachment);
           } else {
             if (!session.finished) {
               session.finished = true;
@@ -668,7 +735,25 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Static File Serving (with Discord Activity iframe headers)
+  // Fast RAM-backed serving for pre-rendered flag & landmark PNG cards (supports GET and HEAD)
+  if (pathname.startsWith('/assets/cards/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    const cardName = path.basename(pathname);
+    const buf = cardBuffers.get(cardName);
+    if (buf) {
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': buf.length,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=604800, immutable',
+        'Access-Control-Allow-Origin': '*'
+      });
+      if (req.method === 'HEAD') res.end();
+      else res.end(buf);
+      return;
+    }
+  }
+
+  // Static File Serving (with Discord Activity iframe headers + proper HEAD & Content-Length)
   const relPath = pathname === '/' ? '/index.html' : pathname;
   const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
   const filePath = path.join(PUBLIC_DIR, safePath);
@@ -689,14 +774,21 @@ const server = http.createServer(async (req, res) => {
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
     res.writeHead(200, {
       'Content-Type': mime,
+      'Content-Length': stats.size,
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*',
       'Cache-Control': (ext === '.jpg' || ext === '.png') ? 'public, max-age=86400' : 'no-cache',
       'Content-Security-Policy': "frame-ancestors 'self' https://discord.com https://*.discord.com https://*.discordsays.com;"
     });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
     fs.createReadStream(filePath).pipe(res);
   });
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`⚡ Pika TOON Geo running on http://0.0.0.0:${PORT}`);
+  console.log(`⚡ Pika TOON Geo running on http://0.0.0.0:${PORT} (${cardBuffers.size} PNG cards cached in RAM)`);
   registerDiscordCommands();
 });
