@@ -36,6 +36,13 @@ function shuffleArray(arr) {
   return a;
 }
 
+const MAIN_CATEGORY_IDS = [
+  'movies', 'food', 'logos', 'geo',
+  'art', 'greek_myth', 'euro_history', 'ww2',
+  'us_history', 'indian_history', 'animals', 'birds',
+  'dinosaurs', 'english_vocab'
+];
+
 class TriviaEngine {
   constructor() {
     this.playerDecks = new Map();
@@ -47,8 +54,7 @@ class TriviaEngine {
     this.byId.clear();
     this.geo = loadGeoData();
 
-    const logosData = loadJsonSafe('logos.json', { questions: [] });
-    this.logos = logosData.questions || [];
+    this.logos = (loadJsonSafe('logos.json', { questions: [] }).questions) || [];
 
     const foodData = loadJsonSafe('food.json', { questions: { identify: [], origin: [], ingredient: [] } });
     this.food = {
@@ -66,11 +72,33 @@ class TriviaEngine {
       dialogue: movScenes.dialogue || []
     };
 
+    const artData = loadJsonSafe('art.json', { questions: { identify: [], artist: [], country: [], museum: [] } });
+    this.art = {
+      identify: (artData.questions && artData.questions.identify) || [],
+      artist: (artData.questions && artData.questions.artist) || [],
+      country: (artData.questions && artData.questions.country) || [],
+      museum: (artData.questions && artData.questions.museum) || []
+    };
+
+    this.simplePools = {
+      greek_myth:     (loadJsonSafe('greek_myth.json', { questions: [] }).questions) || [],
+      euro_history:   (loadJsonSafe('euro_history.json', { questions: [] }).questions) || [],
+      ww2:            (loadJsonSafe('ww2.json', { questions: [] }).questions) || [],
+      us_history:     (loadJsonSafe('us_history.json', { questions: [] }).questions) || [],
+      indian_history: (loadJsonSafe('indian_history.json', { questions: [] }).questions) || [],
+      animals:        (loadJsonSafe('animals.json', { questions: [] }).questions) || [],
+      birds:          (loadJsonSafe('birds.json', { questions: [] }).questions) || [],
+      dinosaurs:      (loadJsonSafe('dinosaurs.json', { questions: [] }).questions) || [],
+      english_vocab:  (loadJsonSafe('english_vocab.json', { questions: [] }).questions) || []
+    };
+
     const allGroups = [
       this.geo.capitals, this.geo.flags, this.geo.landmarks,
       this.logos,
       this.food.identify, this.food.origin, this.food.ingredient,
-      this.movies.actor, this.movies.actress, this.movies.scene, this.movies.dialogue
+      this.movies.actor, this.movies.actress, this.movies.scene, this.movies.dialogue,
+      this.art.identify, this.art.artist, this.art.country, this.art.museum,
+      ...Object.values(this.simplePools)
     ];
     for (const grp of allGroups) {
       for (const q of grp) {
@@ -79,21 +107,6 @@ class TriviaEngine {
     }
 
     this.categories = {
-      geo: {
-        id: 'geo',
-        group: 'geo',
-        emoji: '🌍',
-        name: 'Geo Trivia',
-        shortName: 'Geo Trivia',
-        description: 'Capitals, Flags & Famous Landmarks (15 Qs)',
-        color: 0x2579C2,
-        quizSize: 15,
-        buckets: [
-          { key: 'geo_cap', label: '🏛️ World Capitals', pool: this.geo.capitals, take: 5 },
-          { key: 'geo_flg', label: '🚩 World Flags', pool: this.geo.flags, take: 5 },
-          { key: 'geo_pic', label: '🖼️ Famous Landmarks', pool: this.geo.landmarks, take: 5 }
-        ]
-      },
       movies: {
         id: 'movies',
         group: 'movies',
@@ -154,17 +167,7 @@ class TriviaEngine {
         quizSize: 10,
         buckets: [{ key: 'mov_dlg', label: '💬 Famous Dialogue', pool: this.movies.dialogue, take: 10 }]
       },
-      logos: {
-        id: 'logos',
-        group: 'logos',
-        emoji: '🏷️',
-        name: 'Logo Trivia',
-        shortName: 'Logo Trivia',
-        description: 'Identify famous brand logos (10 Qs)',
-        color: 0x10B981,
-        quizSize: 10,
-        buckets: [{ key: 'logos_all', label: '🏷️ Logo Trivia', pool: this.logos, take: 10 }]
-      },
+
       food: {
         id: 'food',
         group: 'food',
@@ -212,8 +215,201 @@ class TriviaEngine {
         color: 0xDC2626,
         quizSize: 10,
         buckets: [{ key: 'food_in', label: '🧂 Key Ingredient', pool: this.food.ingredient, take: 10 }]
+      },
+
+      logos: {
+        id: 'logos',
+        group: 'logos',
+        emoji: '🏷️',
+        name: 'Logo Trivia',
+        shortName: 'Logo Trivia',
+        description: 'Identify famous brand logos (10 Qs)',
+        color: 0x10B981,
+        quizSize: 10,
+        buckets: [{ key: 'logos_all', label: '🏷️ Logo Trivia', pool: this.logos, take: 10 }]
+      },
+
+      geo: {
+        id: 'geo',
+        group: 'geo',
+        emoji: '🌍',
+        name: 'Geo Trivia',
+        shortName: 'Geo Trivia',
+        description: 'Capitals, Flags & Famous Landmarks (15 Qs)',
+        color: 0x2579C2,
+        quizSize: 15,
+        buckets: [
+          { key: 'geo_cap', label: '🏛️ World Capitals', pool: this.geo.capitals, take: 5 },
+          { key: 'geo_flg', label: '🚩 World Flags', pool: this.geo.flags, take: 5 },
+          { key: 'geo_pic', label: '🖼️ Famous Landmarks', pool: this.geo.landmarks, take: 5 }
+        ]
+      },
+
+      art: {
+        id: 'art',
+        group: 'art',
+        emoji: '🎨',
+        name: 'Paintings & Sculptures',
+        shortName: 'Art Trivia',
+        description: 'Identify the Work, Artist, Country & Museum (10 Qs)',
+        color: 0xF59E0B,
+        quizSize: 10,
+        buckets: [
+          { key: 'art_id', label: '🖼️ Identify the Work', pool: this.art.identify, take: 3 },
+          { key: 'art_ar', label: '🎨 Painter or Sculptor', pool: this.art.artist, take: 3 },
+          { key: 'art_co', label: '🌍 Artist Country', pool: this.art.country, take: 2 },
+          { key: 'art_mu', label: '🏛️ Which Museum?', pool: this.art.museum, take: 2 }
+        ]
+      },
+      art_identify: {
+        id: 'art_identify',
+        group: 'art',
+        emoji: '🖼️',
+        name: 'Paintings & Sculptures — Work',
+        shortName: 'Identify Artwork',
+        description: 'Identify famous paintings and sculptures (10 Qs)',
+        color: 0xF59E0B,
+        quizSize: 10,
+        buckets: [{ key: 'art_id', label: '🖼️ Identify the Work', pool: this.art.identify, take: 10 }]
+      },
+      art_artist: {
+        id: 'art_artist',
+        group: 'art',
+        emoji: '🎨',
+        name: 'Paintings & Sculptures — Artist',
+        shortName: 'Art Creators',
+        description: 'Guess the painter or sculptor behind each work (10 Qs)',
+        color: 0xD97706,
+        quizSize: 10,
+        buckets: [{ key: 'art_ar', label: '🎨 Painter or Sculptor', pool: this.art.artist, take: 10 }]
+      },
+      art_country: {
+        id: 'art_country',
+        group: 'art',
+        emoji: '🌍',
+        name: 'Paintings & Sculptures — Country',
+        shortName: 'Artist Origins',
+        description: 'Guess which country each famous artist is from (10 Qs)',
+        color: 0xB45309,
+        quizSize: 10,
+        buckets: [{ key: 'art_co', label: '🌍 Artist Country', pool: this.art.country, take: 10 }]
+      },
+      art_museum: {
+        id: 'art_museum',
+        group: 'art',
+        emoji: '🏛️',
+        name: 'Paintings & Sculptures — Museum',
+        shortName: 'Art Museums',
+        description: 'Guess which museum currently houses each masterpiece (10 Qs)',
+        color: 0x92400E,
+        quizSize: 10,
+        buckets: [{ key: 'art_mu', label: '🏛️ Which Museum?', pool: this.art.museum, take: 10 }]
+      },
+
+      greek_myth: {
+        id: 'greek_myth',
+        group: 'greek_myth',
+        emoji: '⚡',
+        name: 'Greek Mythology',
+        shortName: 'Greek Myth',
+        description: 'Gods, Heroes, Monsters & Epic Legends (10 Qs)',
+        color: 0x38BDF8,
+        quizSize: 10,
+        buckets: [{ key: 'myth_all', label: '⚡ Greek Mythology', pool: this.simplePools.greek_myth, take: 10 }]
+      },
+      euro_history: {
+        id: 'euro_history',
+        group: 'euro_history',
+        emoji: '🏰',
+        name: 'European History',
+        shortName: 'Euro History',
+        description: 'Empires, Monarchs, Renaissance & Revolutions (10 Qs)',
+        color: 0xA855F7,
+        quizSize: 10,
+        buckets: [{ key: 'euro_all', label: '🏰 European History', pool: this.simplePools.euro_history, take: 10 }]
+      },
+      ww2: {
+        id: 'ww2',
+        group: 'ww2',
+        emoji: '🪖',
+        name: 'Second World War',
+        shortName: 'WW2 Trivia',
+        description: 'Battles, Operations, Leaders & Turning Points (10 Qs)',
+        color: 0x65A30D,
+        quizSize: 10,
+        buckets: [{ key: 'ww2_all', label: '🪖 Second World War', pool: this.simplePools.ww2, take: 10 }]
+      },
+      us_history: {
+        id: 'us_history',
+        group: 'us_history',
+        emoji: '🦅',
+        name: 'US History',
+        shortName: 'US History',
+        description: 'Founding, Presidents, Civil Rights & Milestones (10 Qs)',
+        color: 0xDC2626,
+        quizSize: 10,
+        buckets: [{ key: 'ush_all', label: '🦅 US History', pool: this.simplePools.us_history, take: 10 }]
+      },
+      indian_history: {
+        id: 'indian_history',
+        group: 'indian_history',
+        emoji: '🕌',
+        name: 'Indian History',
+        shortName: 'Indian History',
+        description: 'Indus Valley, Empires, Mughals & Freedom Struggle (10 Qs)',
+        color: 0xEA580C,
+        quizSize: 10,
+        buckets: [{ key: 'ind_all', label: '🕌 Indian History', pool: this.simplePools.indian_history, take: 10 }]
+      },
+      animals: {
+        id: 'animals',
+        group: 'animals',
+        emoji: '🦁',
+        name: 'Animals',
+        shortName: 'Animals',
+        description: 'Mammals, Ocean Life, Reptiles & Wildlife Facts (10 Qs)',
+        color: 0x10B981,
+        quizSize: 10,
+        buckets: [{ key: 'ani_all', label: '🦁 Animals', pool: this.simplePools.animals, take: 10 }]
+      },
+      birds: {
+        id: 'birds',
+        group: 'birds',
+        emoji: '🦜',
+        name: 'Birds',
+        shortName: 'Birds',
+        description: 'Raptors, Parrots, Songbirds, Penguins & Seabirds (10 Qs)',
+        color: 0x06B6D4,
+        quizSize: 10,
+        buckets: [{ key: 'brd_all', label: '🦜 Birds', pool: this.simplePools.birds, take: 10 }]
+      },
+      dinosaurs: {
+        id: 'dinosaurs',
+        group: 'dinosaurs',
+        emoji: '🦖',
+        name: 'Dinosaurs',
+        shortName: 'Dinosaurs',
+        description: 'Triassic, Jurassic & Cretaceous Prehistoric Giants (10 Qs)',
+        color: 0xD97706,
+        quizSize: 10,
+        buckets: [{ key: 'dino_all', label: '🦖 Dinosaurs', pool: this.simplePools.dinosaurs, take: 10 }]
+      },
+      english_vocab: {
+        id: 'english_vocab',
+        group: 'english_vocab',
+        emoji: '📖',
+        name: 'English Vocabulary',
+        shortName: 'English Vocab',
+        description: 'Definitions, Synonyms, Antonyms & Context Clues (10 Qs)',
+        color: 0x3B82F6,
+        quizSize: 10,
+        buckets: [{ key: 'voc_all', label: '📖 English Vocabulary', pool: this.simplePools.english_vocab, take: 10 }]
       }
     };
+  }
+
+  getMainCategories() {
+    return MAIN_CATEGORY_IDS.map(id => this.categories[id]).filter(Boolean);
   }
 
   getQuestionById(id) {
@@ -221,7 +417,7 @@ class TriviaEngine {
   }
 
   getCategory(categoryId) {
-    return this.categories[categoryId] || this.categories.geo;
+    return this.categories[categoryId] || this.categories.movies;
   }
 
   filterPool(arr, mode) {
@@ -233,49 +429,15 @@ class TriviaEngine {
   }
 
   getStats() {
-    const geo = this.geo.capitals.length + this.geo.flags.length + this.geo.landmarks.length;
-    const movies = this.movies.actor.length + this.movies.actress.length + this.movies.scene.length + this.movies.dialogue.length;
-    const logos = this.logos.length;
-    const food = this.food.identify.length + this.food.origin.length + this.food.ingredient.length;
-    return {
-      total: geo + movies + logos + food,
-      geo,
-      movies,
-      moviesBreakdown: {
-        actor: this.movies.actor.length,
-        actress: this.movies.actress.length,
-        scene: this.movies.scene.length,
-        dialogue: this.movies.dialogue.length
-      },
-      logos,
-      food,
-      foodBreakdown: {
-        identify: this.food.identify.length,
-        origin: this.food.origin.length,
-        ingredient: this.food.ingredient.length
-      }
-    };
-  }
-
-  getCatalog(playerId) {
-    const stats = this.getStats();
-    const list = Object.values(this.categories).map(cat => {
-      const poolSize = cat.buckets.reduce((acc, b) => acc + b.pool.length, 0);
-      const deckKey = `${playerId || 'global'}:${cat.id}:fresh`;
-      const deck = this.playerDecks.get(deckKey);
-      return {
-        id: cat.id,
-        group: cat.group,
-        emoji: cat.emoji,
-        name: cat.name,
-        shortName: cat.shortName,
-        description: cat.description,
-        quizSize: cat.quizSize,
-        poolSize,
-        explored: deck ? deck.seenIds.size : 0
-      };
-    });
-    return { stats, categories: list };
+    const out = {};
+    let total = 0;
+    for (const id of MAIN_CATEGORY_IDS) {
+      const cat = this.categories[id];
+      const count = cat ? cat.buckets.reduce((s, b) => s + b.pool.length, 0) : 0;
+      out[id] = count;
+      total += count;
+    }
+    return { total, byCategory: out };
   }
 
   dealQuizForPlayer(userId, categoryId, mode) {
@@ -289,11 +451,8 @@ class TriviaEngine {
     }
 
     const questions = [];
-    let totalPoolSize = 0;
-
     for (const bucket of cat.buckets) {
       const pool = this.filterPool(bucket.pool, cleanMode);
-      totalPoolSize += pool.length;
       if (pool.length === 0) continue;
 
       const byId = new Map(pool.map(q => [q.id, q]));
@@ -311,7 +470,10 @@ class TriviaEngine {
           pickedIds.add(nextId);
           deck.seenIds.add(nextId);
           const q = byId.get(nextId);
-          questions.push({ ...q, roundLabel: bucket.label });
+          const lbl = (cat.buckets.length === 1 && q.sub && !['identify', 'artist', 'country', 'museum', 'actor', 'actress', 'scene', 'dialogue', 'origin', 'ingredient'].includes(q.sub))
+            ? `${cat.emoji} ${cat.shortName} · ${q.sub}`
+            : bucket.label;
+          questions.push({ ...q, roundLabel: lbl });
         }
       }
     }
@@ -319,11 +481,9 @@ class TriviaEngine {
     return {
       category: cat,
       mode: cleanMode,
-      questions,
-      explored: deck.seenIds.size,
-      totalPoolSize
+      questions
     };
   }
 }
 
-module.exports = { TriviaEngine };
+module.exports = { TriviaEngine, MAIN_CATEGORY_IDS };

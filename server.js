@@ -4,7 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { TriviaEngine } = require('./trivia-engine');
+const { TriviaEngine, MAIN_CATEGORY_IDS } = require('./trivia-engine');
 const { renderCardForQuestion } = require('./card-renderer');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -15,6 +15,7 @@ const DISCORD_CLIENT_SECRET = (process.env.DISCORD_CLIENT_SECRET || '').trim();
 const DISCORD_PUBLIC_KEY = (process.env.DISCORD_PUBLIC_KEY || '').trim();
 const DISCORD_BOT_TOKEN = (process.env.DISCORD_BOT_TOKEN || '').trim();
 const DISCORD_GUILD_ID = (process.env.DISCORD_GUILD_ID || '').trim();
+const DISCORD_API_BASE = (process.env.DISCORD_API_BASE || 'https://discord.com/api/v10').replace(/\/$/, '');
 
 const engine = new TriviaEngine();
 
@@ -34,16 +35,14 @@ try {
 // Active Discord chat quiz sessions keyed by sessionId (auto-pruned after 2 hours)
 const discordSessions = new Map();
 
-// Category display metadata (clean names, no bank counts!)
-const CAT_META = {
-  movies: { id: 'movies', emoji: '🎬', name: 'Movie Trivia' },
-  food:   { id: 'food',   emoji: '🍜', name: 'Food Trivia' },
-  logos:  { id: 'logos',  emoji: '🏷️', name: 'Logo Trivia' },
-  geo:    { id: 'geo',    emoji: '🌍', name: 'Geo Trivia' }
-};
+// Clean display metadata for all 14 main trivia categories (never displays bank counts!)
+const CAT_META = {};
+for (const id of MAIN_CATEGORY_IDS) {
+  const c = engine.categories[id];
+  if (c) CAT_META[id] = { id: c.id, emoji: c.emoji, name: c.name, shortName: c.shortName, description: c.description, quizSize: c.quizSize };
+}
 
-// Persistent Clan (per-Discord-server) & Global Leaderboard per category
-// Each entry tracks a player's best run & cumulative stats in (category, guildId)
+// Persistent Clan (per-Discord-server) & Global Leaderboard for each of the 14 trivia categories
 const LB_FILE = process.env.LEADERBOARD_FILE || path.join(__dirname, 'data', 'leaderboard-state.json');
 let leaderboardEntries = [
   { key: 'seed:geo:global:PikaScout', userId: 'seed1', name: 'PikaScout', guildId: 'global', clanName: 'Global', category: 'geo', score: 15, total: 15, pts: 1950, totalPts: 1950, pct: 100, games: 1, source: 'discord', at: Date.now() - 3600000 },
@@ -112,9 +111,9 @@ function recordScore({ userId, name, guildId, clanName, category, score, total, 
     });
   }
 
-  if (leaderboardEntries.length > 500) {
+  if (leaderboardEntries.length > 1000) {
     leaderboardEntries.sort((a, b) => b.pts - a.pts || b.totalPts - a.totalPts);
-    leaderboardEntries.length = 500;
+    leaderboardEntries.length = 1000;
   }
   saveLeaderboard();
 }
@@ -131,7 +130,6 @@ function queryLeaderboard({ scope, guildId, category, limit }) {
     rows = targetGuild ? rows.filter(r => r.guildId === targetGuild) : [];
   }
 
-  // In global scope across all categories (or same user across clans), keep each player's top entry per category
   if (cleanScope === 'global') {
     const bestByPlayer = new Map();
     for (const r of rows) {
@@ -148,41 +146,52 @@ function queryLeaderboard({ scope, guildId, category, limit }) {
   return rows.slice(0, maxRows);
 }
 
+const MODE_OPTION = {
+  name: 'mode',
+  description: 'Difficulty mix',
+  type: 3, // STRING
+  required: false,
+  choices: [
+    { name: 'Fresh Mix (No Repeats)', value: 'fresh' },
+    { name: 'Starter Mix', value: 'easy' },
+    { name: 'Pro Challenge', value: 'hard' }
+  ]
+};
+
+// Map dedicated slash command names -> default category ID
+const DIRECT_CMD_MAP = {
+  pikamoviequiz:  'movies',
+  pikafoodquiz:   'food',
+  pikalogoquiz:   'logos',
+  pikageoquiz:    'geo',
+  pikaartquiz:    'art',
+  pikamythquiz:   'greek_myth',
+  pikaeuroquiz:   'euro_history',
+  pikaww2quiz:    'ww2',
+  pikausquiz:     'us_history',
+  pikaindiaquiz:  'indian_history',
+  pikaanimalquiz: 'animals',
+  pikabirdquiz:   'birds',
+  pikadinoquiz:   'dinosaurs',
+  pikavocabquiz:  'english_vocab'
+};
+
 const SLASH_COMMANDS = [
   {
     name: 'pikatrivia',
-    description: '⚡ Play Pika TOON Trivia — Movie Trivia, Food Trivia, Logo Trivia & Geo Trivia!',
+    description: '⚡ Open the Pika TOON Trivia menu or launch any of our 14 trivia categories!',
     options: [
       {
         name: 'category',
         description: 'Pick a trivia category (or leave blank for the interactive menu!)',
-        type: 3, // STRING
+        type: 3,
         required: false,
-        choices: [
-          { name: '🎬 Movie Trivia (All Mix · 10 Qs)', value: 'movies' },
-          { name: '🎭 Movie Trivia — Actor (10 Qs)', value: 'movies_actor' },
-          { name: '🌟 Movie Trivia — Actress (10 Qs)', value: 'movies_actress' },
-          { name: '🎞️ Movie Trivia — Scenes (10 Qs)', value: 'movies_scene' },
-          { name: '💬 Movie Trivia — Dialogue (10 Qs)', value: 'movies_dialogue' },
-          { name: '🏷️ Logo Trivia (10 Qs)', value: 'logos' },
-          { name: '🍜 Food Trivia (All Mix · 10 Qs)', value: 'food' },
-          { name: '🍽️ Food Trivia — Identify Dish (10 Qs)', value: 'food_identify' },
-          { name: '🗺️ Food Trivia — Origin (10 Qs)', value: 'food_origin' },
-          { name: '🧂 Food Trivia — Key Ingredient (10 Qs)', value: 'food_ingredient' },
-          { name: '🌍 Geo Trivia (15 Qs)', value: 'geo' }
-        ]
+        choices: MAIN_CATEGORY_IDS.map(id => ({
+          name: `${CAT_META[id].emoji} ${CAT_META[id].name}`,
+          value: id
+        }))
       },
-      {
-        name: 'mode',
-        description: 'Difficulty mix (cycles with zero repeats!)',
-        type: 3, // STRING
-        required: false,
-        choices: [
-          { name: 'Fresh Mix (No Repeats)', value: 'fresh' },
-          { name: 'Starter Mix', value: 'easy' },
-          { name: 'Pro Challenge', value: 'hard' }
-        ]
-      }
+      MODE_OPTION
     ]
   },
   {
@@ -192,7 +201,7 @@ const SLASH_COMMANDS = [
       {
         name: 'type',
         description: 'Pick All Mix or a specific Movie Trivia round',
-        type: 3, // STRING
+        type: 3,
         required: false,
         choices: [
           { name: '🎬 All Mix (Actor, Actress, Scenes & Dialogue)', value: 'movies' },
@@ -202,17 +211,7 @@ const SLASH_COMMANDS = [
           { name: '💬 Famous Dialogue', value: 'movies_dialogue' }
         ]
       },
-      {
-        name: 'mode',
-        description: 'Difficulty mix',
-        type: 3,
-        required: false,
-        choices: [
-          { name: 'Fresh Mix (No Repeats)', value: 'fresh' },
-          { name: 'Starter Mix', value: 'easy' },
-          { name: 'Pro Challenge', value: 'hard' }
-        ]
-      }
+      MODE_OPTION
     ]
   },
   {
@@ -222,7 +221,7 @@ const SLASH_COMMANDS = [
       {
         name: 'type',
         description: 'Pick All Mix or a specific Food Trivia round',
-        type: 3, // STRING
+        type: 3,
         required: false,
         choices: [
           { name: '🍜 All Mix (Dish, Origin & Key Ingredient)', value: 'food' },
@@ -231,56 +230,87 @@ const SLASH_COMMANDS = [
           { name: '🧂 Key Ingredient', value: 'food_ingredient' }
         ]
       },
-      {
-        name: 'mode',
-        description: 'Difficulty mix',
-        type: 3,
-        required: false,
-        choices: [
-          { name: 'Fresh Mix (No Repeats)', value: 'fresh' },
-          { name: 'Starter Mix', value: 'easy' },
-          { name: 'Pro Challenge', value: 'hard' }
-        ]
-      }
+      MODE_OPTION
     ]
   },
   {
     name: 'pikalogoquiz',
     description: '🏷️ Play Logo Trivia — identify famous brand logos!',
-    options: [
-      {
-        name: 'mode',
-        description: 'Difficulty mix',
-        type: 3, // STRING
-        required: false,
-        choices: [
-          { name: 'Fresh Mix (No Repeats)', value: 'fresh' },
-          { name: 'Starter Mix', value: 'easy' },
-          { name: 'Pro Challenge', value: 'hard' }
-        ]
-      }
-    ]
+    options: [MODE_OPTION]
   },
   {
     name: 'pikageoquiz',
-    description: '🌍 Play Geo Trivia (5 Capitals, 5 Flags, 5 Landmarks)!',
+    description: '🌍 Play Geo Trivia (Capitals, Flags & Famous Landmarks)!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikaartquiz',
+    description: '🎨 Play Paintings & Sculptures Trivia (Work, Artist, Country & Museum)!',
     options: [
       {
-        name: 'mode',
-        description: 'Difficulty mix',
-        type: 3, // STRING
+        name: 'type',
+        description: 'Pick All Mix or a specific Art Trivia round',
+        type: 3,
         required: false,
         choices: [
-          { name: 'Fresh Mix (No Repeats)', value: 'fresh' },
-          { name: 'Starter Mix', value: 'easy' },
-          { name: 'Pro Challenge', value: 'hard' }
+          { name: '🎨 All Mix (Work, Artist, Country & Museum)', value: 'art' },
+          { name: '🖼️ Identify the Work', value: 'art_identify' },
+          { name: '🎨 Painter or Sculptor', value: 'art_artist' },
+          { name: '🌍 Artist Country', value: 'art_country' },
+          { name: '🏛️ Which Museum?', value: 'art_museum' }
         ]
-      }
+      },
+      MODE_OPTION
     ]
   },
   {
+    name: 'pikamythquiz',
+    description: '⚡ Play Greek Mythology Trivia (Gods, Heroes, Monsters & Legends)!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikaeuroquiz',
+    description: '🏰 Play European History Trivia!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikaww2quiz',
+    description: '🪖 Play Second World War Trivia!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikausquiz',
+    description: '🦅 Play US History Trivia!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikaindiaquiz',
+    description: '🕌 Play Indian History Trivia!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikaanimalquiz',
+    description: '🦁 Play Animals Trivia!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikabirdquiz',
+    description: '🦜 Play Birds Trivia!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikadinoquiz',
+    description: '🦖 Play Dinosaurs Trivia!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikavocabquiz',
+    description: '📖 Test your English Vocabulary!',
+    options: [MODE_OPTION]
+  },
+  {
     name: 'pikaleaderboard',
-    description: '🏆 View Clan & Global leaderboards for Movie, Food, Logo, and Geo Trivia!',
+    description: '🏆 View Clan & Global leaderboards for every trivia category!',
     options: [
       {
         name: 'category',
@@ -289,10 +319,10 @@ const SLASH_COMMANDS = [
         required: false,
         choices: [
           { name: '🏆 All Trivia', value: 'all' },
-          { name: '🎬 Movie Trivia', value: 'movies' },
-          { name: '🍜 Food Trivia', value: 'food' },
-          { name: '🏷️ Logo Trivia', value: 'logos' },
-          { name: '🌍 Geo Trivia', value: 'geo' }
+          ...MAIN_CATEGORY_IDS.map(id => ({
+            name: `${CAT_META[id].emoji} ${CAT_META[id].name}`,
+            value: id
+          }))
         ]
       },
       {
@@ -343,8 +373,6 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-const DISCORD_API_BASE = (process.env.DISCORD_API_BASE || 'https://discord.com/api/v10').replace(/\/$/, '');
-
 async function editOriginalInteraction(interaction, msg, baseUrl) {
   const appId = (interaction && interaction.application_id) || DISCORD_CLIENT_ID;
   const token = interaction && interaction.token;
@@ -373,7 +401,6 @@ async function editOriginalInteraction(interaction, msg, baseUrl) {
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       console.error(`⚠️ Discord PATCH @original failed (${res.status}): ${errText}`);
-      // Automatic fallback: retry with plain JSON + HTTPS card URL
       if (msg.attachment && msg.fallbackCardUrl) {
         const fallbackData = JSON.parse(JSON.stringify(msg.data));
         fallbackData.attachments = [];
@@ -396,9 +423,6 @@ async function editOriginalInteraction(interaction, msg, baseUrl) {
 }
 
 function sendDiscordResponse(res, interaction, responseType, msg, baseUrl) {
-  // If there is a PNG card attachment, defer immediately in pure JSON (type 5 or 6)
-  // so Discord NEVER rejects multipart webhook responses or hits the 3-second timeout,
-  // then upload the PNG cleanly via official PATCH /webhooks/{app}/{token}/messages/@original!
   if (msg && msg.attachment && msg.attachment.buffer && interaction && interaction.token) {
     const deferType = responseType === 7 ? 6 : 5;
     sendJson(res, 200, { type: deferType });
@@ -406,7 +430,6 @@ function sendDiscordResponse(res, interaction, responseType, msg, baseUrl) {
     return;
   }
 
-  // No file attachment — respond immediately in pure JSON!
   const data = Object.assign({}, msg && msg.data ? msg.data : msg);
   if (responseType === 4) {
     delete data.attachments;
@@ -486,7 +509,7 @@ function pruneSessions() {
 function createDiscordSession(userId, username, guildId, categoryId, mode) {
   pruneSessions();
   const sid = crypto.randomBytes(6).toString('hex');
-  const dealt = engine.dealQuizForPlayer(userId, categoryId || 'geo', mode || 'fresh');
+  const dealt = engine.dealQuizForPlayer(userId, categoryId || 'movies', mode || 'fresh');
   const session = {
     id: sid,
     userId: String(userId || 'anon'),
@@ -509,22 +532,21 @@ function createDiscordSession(userId, username, guildId, categoryId, mode) {
 }
 
 function buildCategoryHubMessage(baseUrl) {
-  const selectOptions = Object.values(engine.categories).map(cat => ({
-    label: cat.name.slice(0, 100),
+  const mainCats = engine.getMainCategories();
+  const selectOptions = mainCats.map(cat => ({
+    label: `${cat.emoji} ${cat.name}`.slice(0, 100),
     value: cat.id,
     description: cat.description.slice(0, 100)
   }));
+
+  const lines = mainCats.map(c => `${c.emoji} **${c.name}**`).join(' · ');
 
   return {
     embeds: [{
       author: { name: 'Pika TOON Trivia', icon_url: `${baseUrl}/assets/pika-icon.jpg` },
       title: '⚡ Choose Your Trivia Quiz!',
       description:
-        `Pick a category below to start playing — fresh non-repeating questions every round!\n\n` +
-        `🎬 **Movie Trivia** — Actor, Actress, Iconic Scenes & Dialogue (10 Qs)\n` +
-        `🍜 **Food Trivia** — Identify Dish, Origin & Key Ingredient (10 Qs)\n` +
-        `🏷️ **Logo Trivia** — Identify Famous Brand Logos (10 Qs)\n` +
-        `🌍 **Geo Trivia** — Capitals, Flags & Landmarks (15 Qs)`,
+        `Pick any category from the dropdown below — fresh non-repeating questions every round!\n\n${lines}`,
       color: 0xF6C324,
       thumbnail: { url: `${baseUrl}/assets/pika-icon.jpg` },
       footer: { text: 'Use /pikaleaderboard anytime for Clan & Global rankings!' }
@@ -534,9 +556,9 @@ function buildCategoryHubMessage(baseUrl) {
       {
         type: 1,
         components: [{
-          type: 3, // STRING SELECT
+          type: 3, // STRING SELECT (14 main categories)
           custom_id: 'pika:pick',
-          placeholder: '🎯 Pick Movie, Food, Logo, or Geo Trivia...',
+          placeholder: '🎯 Pick a Trivia Category...',
           options: selectOptions
         }]
       },
@@ -546,7 +568,8 @@ function buildCategoryHubMessage(baseUrl) {
           { type: 2, style: 1, label: '🎬 Movie Trivia', custom_id: 'pika:new:movies:fresh' },
           { type: 2, style: 4, label: '🍜 Food Trivia', custom_id: 'pika:new:food:fresh' },
           { type: 2, style: 3, label: '🏷️ Logo Trivia', custom_id: 'pika:new:logos:fresh' },
-          { type: 2, style: 2, label: '🌍 Geo Trivia', custom_id: 'pika:new:geo:fresh' }
+          { type: 2, style: 2, label: '🌍 Geo Trivia', custom_id: 'pika:new:geo:fresh' },
+          { type: 2, style: 2, label: '🏆 Leaderboards', custom_id: 'pika:lb:clan:all' }
         ]
       }
     ]
@@ -603,12 +626,12 @@ function buildQuestionMessage(session, baseUrl, revealedIdx) {
   }
 
   const optButtons = q.opts.map((opt, i) => {
-    let style = 2; // Secondary gray
+    let style = 2;
     if (revealed) {
-      if (i === q.ans) style = 3; // Success green
-      else if (i === revealedIdx) style = 4; // Danger red
+      if (i === q.ans) style = 3;
+      else if (i === revealedIdx) style = 4;
     } else {
-      style = 1; // Primary blurple
+      style = 1;
     }
     return {
       type: 2,
@@ -687,12 +710,17 @@ function buildResultMessage(session, baseUrl) {
   });
 
   const fields = [];
-  for (const [lbl, g] of groupStats.entries()) {
-    fields.push({ name: `${lbl} (${g.ok}/${g.total})`, value: g.icons, inline: true });
+  if (groupStats.size <= 4) {
+    for (const [lbl, g] of groupStats.entries()) {
+      fields.push({ name: `${lbl} (${g.ok}/${g.total})`, value: g.icons, inline: true });
+    }
+  } else {
+    const grid = session.questions.map((q, i) => session.answers[i] === q.ans ? '🟩' : '🟥').join('');
+    fields.push({ name: `${session.category.emoji} Round Summary`, value: grid, inline: false });
   }
 
   const catGroup = session.category.group;
-  const meta = CAT_META[catGroup] || CAT_META.geo;
+  const meta = CAT_META[catGroup] || CAT_META.movies;
 
   const clanTop = queryLeaderboard({ scope: 'clan', guildId: session.guildId, category: catGroup, limit: 3 });
   const globalTop = queryLeaderboard({ scope: 'global', category: catGroup, limit: 3 });
@@ -744,6 +772,15 @@ function buildLeaderboardMessage(baseUrl, scope, filterCat, guildId) {
   const catLabel = cleanCat === 'all' ? 'All Trivia' : `${CAT_META[cleanCat].emoji} ${CAT_META[cleanCat].name}`;
   const formatted = formatLeaderboardRows(rows, cleanCat === 'all');
 
+  const lbSelectOptions = [
+    { label: '🏆 All Trivia', value: 'all', default: cleanCat === 'all' },
+    ...MAIN_CATEGORY_IDS.map(id => ({
+      label: `${CAT_META[id].emoji} ${CAT_META[id].name}`.slice(0, 100),
+      value: id,
+      default: cleanCat === id
+    }))
+  ];
+
   return {
     embeds: [{
       author: { name: `Pika TOON Trivia · ${scopeBadge}`, icon_url: `${baseUrl}/assets/pika-icon.jpg` },
@@ -753,7 +790,7 @@ function buildLeaderboardMessage(baseUrl, scope, filterCat, guildId) {
         : `No global scores yet for **${catLabel}** — run \`/pikatrivia\` to claim #1!`),
       color: cleanScope === 'clan' ? 0x5865F2 : 0xF6C324,
       thumbnail: { url: `${baseUrl}/assets/pika-icon.jpg` },
-      footer: { text: 'Switch between Clan vs Global or pick Movie, Food, Logo, or Geo Trivia below!' }
+      footer: { text: 'Toggle Clan vs Global or choose any trivia category below!' }
     }],
     attachments: [],
     components: [
@@ -767,13 +804,12 @@ function buildLeaderboardMessage(baseUrl, scope, filterCat, guildId) {
       },
       {
         type: 1,
-        components: [
-          { type: 2, style: cleanCat === 'movies' ? 1 : 2, label: '🎬 Movie', custom_id: `pika:lb:${cleanScope}:movies` },
-          { type: 2, style: cleanCat === 'food' ? 1 : 2, label: '🍜 Food', custom_id: `pika:lb:${cleanScope}:food` },
-          { type: 2, style: cleanCat === 'logos' ? 1 : 2, label: '🏷️ Logo', custom_id: `pika:lb:${cleanScope}:logos` },
-          { type: 2, style: cleanCat === 'geo' ? 1 : 2, label: '🌍 Geo', custom_id: `pika:lb:${cleanScope}:geo` },
-          { type: 2, style: cleanCat === 'all' ? 1 : 2, label: '🏆 All', custom_id: `pika:lb:${cleanScope}:all` }
-        ]
+        components: [{
+          type: 3, // STRING SELECT covering All Trivia + all 14 categories
+          custom_id: `pika:lbpick:${cleanScope}`,
+          placeholder: '📊 Filter Leaderboard by Category...',
+          options: lbSelectOptions
+        }]
       }
     ]
   };
@@ -790,15 +826,19 @@ async function registerDiscordCommands() {
   };
   try {
     if (DISCORD_GUILD_ID) {
-      const gRes = await fetch(`https://discord.com/api/v10/applications/${DISCORD_CLIENT_ID}/guilds/${DISCORD_GUILD_ID}/commands`, {
+      const gRes = await fetch(`${DISCORD_API_BASE}/applications/${DISCORD_CLIENT_ID}/guilds/${DISCORD_GUILD_ID}/commands`, {
         method: 'PUT', headers, body: JSON.stringify(SLASH_COMMANDS)
       });
       console.log(gRes.ok ? `✅ Registered ${SLASH_COMMANDS.length} slash commands in guild ${DISCORD_GUILD_ID}` : `⚠️ Guild command registration status: ${gRes.status}`);
     }
-    const res = await fetch(`https://discord.com/api/v10/applications/${DISCORD_CLIENT_ID}/commands`, {
+    const res = await fetch(`${DISCORD_API_BASE}/applications/${DISCORD_CLIENT_ID}/commands`, {
       method: 'PUT', headers, body: JSON.stringify(SLASH_COMMANDS)
     });
-    console.log(res.ok ? `✅ Registered ${SLASH_COMMANDS.length} global Discord slash commands!` : `⚠️ Global command registration status: ${res.status}`);
+    if (res.ok) {
+      console.log(`✅ Registered ${SLASH_COMMANDS.length} global Discord slash commands!`);
+    } else {
+      console.error(`⚠️ Global command registration status: ${res.status}`, await res.text().catch(() => ''));
+    }
   } catch (err) {
     console.error('⚠️ Command registration error:', err.message);
   }
@@ -816,6 +856,8 @@ function renderSetupHtml(req) {
       <span style="font-weight:800;font-size:12px;color:${ok ? '#1B6340' : '#7C5100'};">${ok ? 'CONFIGURED' : 'MISSING'}</span>
     </div>`;
 
+  const cmdListHtml = SLASH_COMMANDS.map(c => `<p style="margin:6px 0;"><code>/${c.name}</code> — ${c.description}</p>`).join('');
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -824,7 +866,7 @@ function renderSetupHtml(req) {
   <link rel="icon" type="image/jpeg" href="/assets/pika-icon.jpg"/>
   <style>
     body{font-family:system-ui,-apple-system,sans-serif;background:#F2F8FD;color:#1E2B37;margin:0;padding:24px;}
-    .box{max-width:720px;margin:0 auto;background:#FFFDF6;border:2px solid #DFD5BC;border-radius:24px;padding:28px;box-shadow:0 12px 30px rgba(26,43,66,0.1);}
+    .box{max-width:740px;margin:0 auto;background:#FFFDF6;border:2px solid #DFD5BC;border-radius:24px;padding:28px;box-shadow:0 12px 30px rgba(26,43,66,0.1);}
     code{background:#EEF3F8;padding:3px 8px;border-radius:8px;font-family:ui-monospace,monospace;font-size:13px;}
     .btn{display:inline-block;padding:12px 22px;border-radius:999px;font-weight:800;text-decoration:none;margin-right:8px;margin-top:8px;}
     .btn-discord{background:#5865F2;color:#FFF;}
@@ -837,7 +879,7 @@ function renderSetupHtml(req) {
       <img src="/assets/pika-icon.jpg" alt="icon" style="width:58px;height:58px;border-radius:16px;border:2px solid #C88C06;"/>
       <div>
         <h1 style="margin:0;font-size:24px;">⚡ Pika TOON Trivia — Discord Setup</h1>
-        <p style="margin:4px 0 0;color:#4A5D6E;">Movie Trivia · Food Trivia · Logo Trivia · Geo Trivia</p>
+        <p style="margin:4px 0 0;color:#4A5D6E;">14 Trivia Categories · Clan &amp; Global Leaderboards</p>
       </div>
     </div>
 
@@ -852,13 +894,8 @@ function renderSetupHtml(req) {
     <p><strong>Interactions Endpoint URL</strong> (<em>General Information</em>):<br/><code>${baseUrl}/api/interactions</code></p>
     <p><strong>Activity URL Mapping</strong> (<em>Activities → URL Mappings → Prefix /</em>):<br/><code>${domainOnly}</code></p>
 
-    <h3>3. Slash Commands Available</h3>
-    <p><code>/pikatrivia</code> — Open the Trivia Menu (pick any category)</p>
-    <p><code>/pikamoviequiz</code> — Start Movie Trivia (All Mix, Actor, Actress, Scenes, or Dialogue)</p>
-    <p><code>/pikafoodquiz</code> — Start Food Trivia (All Mix, Identify Dish, Origin, or Key Ingredient)</p>
-    <p><code>/pikalogoquiz</code> — Start Logo Trivia</p>
-    <p><code>/pikageoquiz</code> — Start Geo Trivia</p>
-    <p><code>/pikaleaderboard</code> — View Clan &amp; Global leaderboards for each category</p>
+    <h3>3. Slash Commands Available (${SLASH_COMMANDS.length})</h3>
+    ${cmdListHtml}
 
     ${inviteUrl
       ? `<a class="btn btn-discord" href="${inviteUrl}" target="_blank" rel="noopener">➕ Add Pika TOON Trivia to Server</a>`
@@ -888,6 +925,7 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       app: 'Pika TOON Trivia',
+      categories: MAIN_CATEGORY_IDS.length,
       uptime: Math.round(process.uptime())
     });
     return;
@@ -910,9 +948,9 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Multi-Category Trivia Catalog API (clean public metadata — no question bank counts exposed)
+  // Multi-Category Trivia Catalog API (clean metadata — never exposes bank counts)
   if (pathname === '/api/catalog' && req.method === 'GET') {
-    const categories = Object.values(engine.categories).map(cat => ({
+    const categories = engine.getMainCategories().map(cat => ({
       id: cat.id,
       group: cat.group,
       emoji: cat.emoji,
@@ -1036,7 +1074,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // Type 2: Slash Commands (/pikatrivia, /pikamoviequiz, /pikafoodquiz, /pikalogoquiz, /pikageoquiz, /pikaleaderboard)
+      // Type 2: Slash Commands (all 16 commands!)
       if (interaction.type === 2) {
         const cmdName = interaction.data && interaction.data.name;
         const opts = (interaction.data && interaction.data.options) || [];
@@ -1055,31 +1093,9 @@ const server = http.createServer(async (req, res) => {
 
         const mode = optVal('mode') || 'fresh';
 
-        if (cmdName === 'pikamoviequiz') {
-          const catId = optVal('type') || 'movies';
+        if (DIRECT_CMD_MAP[cmdName]) {
+          const catId = optVal('type') || DIRECT_CMD_MAP[cmdName];
           const session = createDiscordSession(userObj.id, username, guildId, catId, mode);
-          const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, interaction, 4, msg, baseUrl);
-          return;
-        }
-
-        if (cmdName === 'pikafoodquiz') {
-          const catId = optVal('type') || 'food';
-          const session = createDiscordSession(userObj.id, username, guildId, catId, mode);
-          const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, interaction, 4, msg, baseUrl);
-          return;
-        }
-
-        if (cmdName === 'pikalogoquiz') {
-          const session = createDiscordSession(userObj.id, username, guildId, 'logos', mode);
-          const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, interaction, 4, msg, baseUrl);
-          return;
-        }
-
-        if (cmdName === 'pikageoquiz') {
-          const session = createDiscordSession(userObj.id, username, guildId, 'geo', mode);
           const msg = buildQuestionMessage(session, baseUrl, null);
           sendDiscordResponse(res, interaction, 4, msg, baseUrl);
           return;
@@ -1097,18 +1113,17 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // Type 3: Message Components (Select Menu, Buttons, Leaderboard Scope/Category Toggles)
+      // Type 3: Message Components (Select Menus, Buttons, Leaderboard Filters)
       if (interaction.type === 3) {
         const cid = (interaction.data && interaction.data.custom_id) || '';
         const parts = cid.split(':');
 
-        // Open Category Hub
         if (cid === 'pika:hub') {
           sendDiscordResponse(res, interaction, 7, { data: buildCategoryHubMessage(baseUrl), attachment: null }, baseUrl);
           return;
         }
 
-        // Interactive Leaderboard Toggle: pika:lb:<scope>:<cat>
+        // Leaderboard Scope Button: pika:lb:<scope>:<cat>
         if (parts[0] === 'pika' && parts[1] === 'lb') {
           const scope = parts[2] || 'clan';
           const cat = parts[3] || 'all';
@@ -1116,7 +1131,15 @@ const server = http.createServer(async (req, res) => {
           return;
         }
 
-        // Category Select Menu pick
+        // Leaderboard Category Select Menu: pika:lbpick:<scope>
+        if (parts[0] === 'pika' && parts[1] === 'lbpick') {
+          const scope = parts[2] || 'clan';
+          const pickedCat = (interaction.data && interaction.data.values && interaction.data.values[0]) || 'all';
+          sendDiscordResponse(res, interaction, 7, { data: buildLeaderboardMessage(baseUrl, scope, pickedCat, guildId), attachment: null }, baseUrl);
+          return;
+        }
+
+        // Trivia Category Select Menu pick
         if (cid === 'pika:pick') {
           const pickedCat = (interaction.data && interaction.data.values && interaction.data.values[0]) || 'movies';
           const session = createDiscordSession(userObj.id, username, guildId, pickedCat, 'fresh');
@@ -1212,7 +1235,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Clan & Global Leaderboard API (/api/scores?scope=clan|global&guildId=...&category=movies|food|logos|geo|all)
+  // Clan & Global Leaderboard API (/api/scores?scope=clan|global&guildId=...&category=<cat>|all)
   if (pathname === '/api/scores' && req.method === 'GET') {
     const scope = urlObj.searchParams.get('scope') || 'global';
     const guildId = urlObj.searchParams.get('guildId') || '';
@@ -1305,6 +1328,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`⚡ Pika TOON Trivia running on http://0.0.0.0:${PORT}`);
+  console.log(`⚡ Pika TOON Trivia running on http://0.0.0.0:${PORT} (${MAIN_CATEGORY_IDS.length} trivia categories)`);
   registerDiscordCommands();
 });

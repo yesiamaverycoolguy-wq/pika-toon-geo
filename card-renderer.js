@@ -339,11 +339,148 @@ function renderFoodCardPng(q) {
   return buf;
 }
 
+const THEMED_STYLES = {
+  art:            { header: 'PAINTINGS & SCULPTURES', accent: '#F59E0B', bg1: '#1F1612', bg2: '#3B2314', subColor: '#FDE68A' },
+  greek_myth:     { header: 'GREEK MYTHOLOGY',        accent: '#38BDF8', bg1: '#0C1E35', bg2: '#1E3A5F', subColor: '#BAE6FD' },
+  euro_history:   { header: 'EUROPEAN HISTORY',       accent: '#C084FC', bg1: '#1E102B', bg2: '#3B185F', subColor: '#E9D5FF' },
+  ww2:            { header: 'SECOND WORLD WAR',       accent: '#A3E635', bg1: '#151D17', bg2: '#27382B', subColor: '#D9F99D' },
+  us_history:     { header: 'US HISTORY',             accent: '#F87171', bg1: '#111B33', bg2: '#2B1D3D', subColor: '#FECACA' },
+  indian_history: { header: 'INDIAN HISTORY',         accent: '#FB923C', bg1: '#2A1409', bg2: '#4A1F0D', subColor: '#FED7AA' },
+  animals:        { header: 'ANIMALS TRIVIA',         accent: '#34D399', bg1: '#0B221A', bg2: '#134031', subColor: '#A7F3D0' },
+  birds:          { header: 'BIRDS TRIVIA',           accent: '#22D3EE', bg1: '#0A1E2E', bg2: '#133C55', subColor: '#A5F3FC' },
+  dinosaurs:      { header: 'DINOSAURS TRIVIA',       accent: '#FBBF24', bg1: '#23170B', bg2: '#3F2811', subColor: '#FDE68A' },
+  english_vocab:  { header: 'ENGLISH VOCABULARY',     accent: '#60A5FA', bg1: '#0E172A', bg2: '#1E294B', subColor: '#BFDBFE' }
+};
+
+function themedEmblemSvg(cat, accent) {
+  switch (cat) {
+    case 'art':
+      return `
+        <rect x="52" y="102" width="72" height="66" rx="6" fill="#78350F" stroke="${accent}" stroke-width="3.5"/>
+        <rect x="60" y="110" width="56" height="50" rx="3" fill="#FEF3C7"/>
+        <circle cx="76" cy="126" r="7" fill="#F59E0B"/>
+        <polygon points="62,158 82,132 98,158" fill="#0EA5E9"/>
+        <polygon points="84,158 100,138 114,158" fill="#10B981"/>`;
+    case 'greek_myth':
+      return `
+        <polygon points="50,116 88,96 126,116" fill="${accent}"/>
+        <rect x="54" y="116" width="68" height="6" fill="#E0F2FE"/>
+        <rect x="60" y="122" width="9" height="36" fill="#F8FAFC"/>
+        <rect x="76" y="122" width="9" height="36" fill="#F8FAFC"/>
+        <rect x="92" y="122" width="9" height="36" fill="#F8FAFC"/>
+        <rect x="108" y="122" width="9" height="36" fill="#F8FAFC"/>
+        <rect x="52" y="158" width="72" height="8" rx="2" fill="#E0F2FE"/>`;
+    case 'euro_history':
+      return `
+        <path d="M54 152 l6 -34 l16 14 l12 -24 l12 24 l16 -14 l6 34 z" fill="${accent}"/>
+        <rect x="54" y="154" width="68" height="10" rx="4" fill="#FDE047"/>
+        <circle cx="88" cy="105" r="4" fill="#FDE047"/>
+        <circle cx="60" cy="115" r="3.5" fill="#FDE047"/>
+        <circle cx="116" cy="115" r="3.5" fill="#FDE047"/>`;
+    case 'ww2':
+      return `
+        <circle cx="88" cy="136" r="36" fill="none" stroke="${accent}" stroke-width="3" stroke-dasharray="6 4"/>
+        <polygon points="88,104 96,126 120,126 101,140 108,162 88,149 68,162 75,140 56,126 80,126" fill="${accent}"/>
+        <circle cx="88" cy="136" r="7" fill="#151D17"/>`;
+    case 'us_history':
+      return `
+        <rect x="54" y="106" width="68" height="58" rx="8" fill="#1E3A8A" stroke="#F8FAFC" stroke-width="2.5"/>
+        <rect x="54" y="138" width="68" height="8" fill="#EF4444"/>
+        <rect x="54" y="152" width="68" height="8" fill="#EF4444"/>
+        <polygon points="88,112 92,123 104,123 94,130 98,141 88,134 78,141 82,130 72,123 84,123" fill="#FDE047"/>`;
+    case 'indian_history':
+      return `
+        <path d="M88 100 C98 118 110 132 88 156 C66 132 78 118 88 100 Z" fill="${accent}"/>
+        <path d="M88 156 C64 148 52 132 56 116 C70 122 80 136 88 156 Z" fill="#FDE047"/>
+        <path d="M88 156 C112 148 124 132 120 116 C106 122 96 136 88 156 Z" fill="#FDE047"/>
+        <rect x="58" y="158" width="60" height="7" rx="3.5" fill="#22C55E"/>`;
+    case 'animals':
+      return `
+        <ellipse cx="88" cy="146" rx="22" ry="17" fill="${accent}"/>
+        <circle cx="64" cy="126" r="8" fill="${accent}"/>
+        <circle cx="79" cy="114" r="8.5" fill="${accent}"/>
+        <circle cx="97" cy="114" r="8.5" fill="${accent}"/>
+        <circle cx="112" cy="126" r="8" fill="${accent}"/>`;
+    case 'birds':
+      return `
+        <path d="M52 148 C62 114 96 102 126 112 C110 124 106 138 92 148 C104 150 112 156 116 164 C94 162 72 158 52 148 Z" fill="${accent}"/>
+        <circle cx="102" cy="120" r="3.5" fill="#0A1E2E"/>
+        <polygon points="124,112 136,118 122,122" fill="#FDE047"/>`;
+    case 'dinosaurs':
+      return `
+        <path d="M58 162 L66 138 C68 120 82 106 102 106 L120 106 L120 120 L106 120 L106 126 L116 126 L112 136 L96 136 L94 162 L84 162 L84 146 L74 146 L70 162 Z" fill="${accent}"/>
+        <circle cx="106" cy="113" r="3" fill="#23170B"/>`;
+    case 'english_vocab':
+      return `
+        <path d="M52 112 Q70 104 88 114 Q106 104 124 112 L124 158 Q106 150 88 160 Q70 150 52 158 Z" fill="#F8FAFC" stroke="${accent}" stroke-width="3"/>
+        <line x1="88" y1="114" x2="88" y2="160" stroke="${accent}" stroke-width="2.5"/>
+        <line x1="60" y1="126" x2="80" y2="128" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
+        <line x1="60" y1="138" x2="80" y2="140" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
+        <line x1="96" y1="128" x2="116" y2="126" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
+        <line x1="96" y1="140" x2="116" y2="138" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>`;
+    default:
+      return `<circle cx="88" cy="136" r="28" fill="${accent}"/>`;
+  }
+}
+
+function renderThemedCardPng(q) {
+  const cacheKey = `themed:${q.id}`;
+  const hit = cacheGet(cacheKey);
+  if (hit) return hit;
+
+  const st = THEMED_STYLES[q.cat] || { header: 'PIKA TOON TRIVIA', accent: '#F6C324', bg1: '#0F172A', bg2: '#1E293B', subColor: '#CBD5E1' };
+  const titleLines = wrapText(q.cardTitle || st.header, 25, 2);
+  const maxSub = titleLines.length >= 2 ? 2 : 3;
+  const subLines = wrapText(q.cardSub || q.sub || 'Pika TOON Trivia', 34, maxSub);
+  const badgeText = escXml((q.badge || q.sub || st.header).toUpperCase().slice(0, 26));
+
+  const titleSvg = titleLines.map((ln, i) =>
+    `<text x="164" y="${102 + i * 26}" font-family="DejaVu Sans" font-weight="700" font-size="21" fill="#FFFFFF">${escXml(ln)}</text>`
+  ).join('');
+  const subStartY = 102 + titleLines.length * 26 + 9;
+  const subSvg = subLines.map((ln, i) =>
+    `<text x="164" y="${subStartY + i * 20}" font-family="DejaVu Sans" font-size="14" fill="${st.subColor}">${escXml(ln)}</text>`
+  ).join('');
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="540" height="270" viewBox="0 0 540 270">
+    <defs>
+      <linearGradient id="tbg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="${st.bg1}"/>
+        <stop offset="100%" stop-color="${st.bg2}"/>
+      </linearGradient>
+      <radialGradient id="tglow" cx="18%" cy="50%" r="42%">
+        <stop offset="0%" stop-color="${st.accent}" stop-opacity="0.32"/>
+        <stop offset="100%" stop-color="${st.accent}" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <rect width="540" height="270" rx="18" fill="url(#tbg)"/>
+    <rect width="540" height="270" rx="18" fill="url(#tglow)"/>
+    <rect x="10" y="10" width="520" height="250" rx="13" fill="none" stroke="${st.accent}" stroke-opacity="0.4" stroke-width="1.5"/>
+
+    <circle cx="88" cy="136" r="54" fill="#0F172A" fill-opacity="0.72" stroke="${st.accent}" stroke-width="2.5"/>
+    ${themedEmblemSvg(q.cat, st.accent)}
+
+    <rect x="164" y="42" width="336" height="25" rx="12.5" fill="${st.accent}" fill-opacity="0.2" stroke="${st.accent}" stroke-width="1"/>
+    <text x="178" y="59" font-family="DejaVu Sans" font-weight="700" font-size="11" fill="${st.accent}" letter-spacing="1.2">PIKA TOON  ·  ${escXml(st.header)}</text>
+
+    ${titleSvg}
+    ${subSvg}
+
+    <rect x="164" y="204" width="250" height="26" rx="13" fill="#0F172A" fill-opacity="0.78" stroke="${st.accent}" stroke-opacity="0.4"/>
+    <text x="178" y="221" font-family="DejaVu Sans" font-weight="700" font-size="11" fill="#FDE047" letter-spacing="1">${badgeText}</text>
+  </svg>`;
+
+  const buf = renderSvgToPng(svg, 540);
+  cacheSet(cacheKey, buf);
+  return buf;
+}
+
 function renderCardForQuestion(q) {
   if (!q) return null;
   if (q.cat === 'logos') return renderLogoCardPng(q);
   if (q.cat === 'movies') return renderMovieCardPng(q);
   if (q.cat === 'food') return renderFoodCardPng(q);
+  if (THEMED_STYLES[q.cat]) return renderThemedCardPng(q);
   return null;
 }
 
@@ -351,5 +488,6 @@ module.exports = {
   renderLogoCardPng,
   renderMovieCardPng,
   renderFoodCardPng,
+  renderThemedCardPng,
   renderCardForQuestion
 };

@@ -1,4 +1,4 @@
-/* Pika TOON Trivia — Multi-Category Discord Activity & Web Arcade */
+/* Pika TOON Trivia — 14-Category Discord Activity & Web Arcade */
 (function () {
   'use strict';
 
@@ -26,6 +26,25 @@
     try { localStorage.setItem('pika_toon_clan_v1', c); } catch (_) {}
   }
 
+  const MAIN_CATEGORIES = [
+    { id: 'movies',         emoji: '🎬', title: 'Movie Trivia',           sub: 'Actor · Actress · Scenes · Dialogue', quizSize: 10 },
+    { id: 'food',           emoji: '🍜', title: 'Food Trivia',            sub: 'Dish · Origin · Key Ingredient',      quizSize: 10 },
+    { id: 'logos',          emoji: '🏷️', title: 'Logo Trivia',            sub: 'Identify Famous Brand Logos',         quizSize: 10 },
+    { id: 'geo',            emoji: '🌍', title: 'Geo Trivia',             sub: 'Capitals · Flags · Landmarks',        quizSize: 15 },
+    { id: 'art',            emoji: '🎨', title: 'Paintings & Sculptures', sub: 'Work · Artist · Country · Museum',    quizSize: 10 },
+    { id: 'greek_myth',     emoji: '⚡', title: 'Greek Mythology',        sub: 'Gods · Heroes · Monsters · Myths',    quizSize: 10 },
+    { id: 'euro_history',   emoji: '🏰', title: 'European History',       sub: 'Empires · Renaissance · Revolutions', quizSize: 10 },
+    { id: 'ww2',            emoji: '🪖', title: 'Second World War',       sub: 'Battles · Operations · Leaders',      quizSize: 10 },
+    { id: 'us_history',     emoji: '🦅', title: 'US History',             sub: 'Founding · Presidents · Milestones',  quizSize: 10 },
+    { id: 'indian_history', emoji: '🕌', title: 'Indian History',         sub: 'Indus · Empires · Freedom Struggle',  quizSize: 10 },
+    { id: 'animals',        emoji: '🦁', title: 'Animals',                sub: 'Mammals · Marine · Reptiles · Wild',  quizSize: 10 },
+    { id: 'birds',          emoji: '🦜', title: 'Birds',                  sub: 'Raptors · Parrots · Seabirds',        quizSize: 10 },
+    { id: 'dinosaurs',      emoji: '🦖', title: 'Dinosaurs',              sub: 'Triassic · Jurassic · Cretaceous',    quizSize: 10 },
+    { id: 'english_vocab',  emoji: '📖', title: 'English Vocabulary',     sub: 'Definitions · Synonyms · Context',    quizSize: 10 }
+  ];
+
+  const CAT_BY_ID = Object.fromEntries(MAIN_CATEGORIES.map(c => [c.id, c]));
+
   const GROUP_SUBS = {
     movies: [
       { id: 'movies', label: '🎬 All Mix' },
@@ -40,19 +59,13 @@
       { id: 'food_origin', label: '🗺️ Origin' },
       { id: 'food_ingredient', label: '🧂 Key Ingredient' }
     ],
-    logos: [
-      { id: 'logos', label: '🏷️ Brand Logos' }
-    ],
-    geo: [
-      { id: 'geo', label: '🌍 Capitals · Flags · Landmarks' }
+    art: [
+      { id: 'art', label: '🎨 All Mix' },
+      { id: 'art_identify', label: '🖼️ Identify Work' },
+      { id: 'art_artist', label: '🎨 Painter / Sculptor' },
+      { id: 'art_country', label: '🌍 Artist Country' },
+      { id: 'art_museum', label: '🏛️ Museum' }
     ]
-  };
-
-  const CAT_LABELS = {
-    movies: { emoji: '🎬', name: 'Movie Trivia' },
-    food:   { emoji: '🍜', name: 'Food Trivia' },
-    logos:  { emoji: '🏷️', name: 'Logo Trivia' },
-    geo:    { emoji: '🌍', name: 'Geo Trivia' }
   };
 
   const state = {
@@ -68,7 +81,7 @@
     loading: false,
 
     lbScope: 'clan', // clan | global
-    lbCategory: 'movies', // movies | food | logos | geo
+    lbCategory: 'movies',
     leaderboard: [],
 
     activeCategory: null,
@@ -229,7 +242,7 @@
             <img src="assets/pika-icon.jpg" alt="Pika TOON Trivia icon" class="brand-icon-img" />
             <div>
               <div class="brand-name">Pika TOON Trivia</div>
-              <div class="brand-sub">Movie · Food · Logo · Geo Trivia</div>
+              <div class="brand-sub">14 Interactive Trivia Categories</div>
             </div>
           </button>
           <div class="topbar-right">
@@ -246,7 +259,7 @@
   }
 
   function renderLeaderboardPanel() {
-    const activeCat = CAT_LABELS[state.lbCategory] || CAT_LABELS.movies;
+    const activeCat = CAT_BY_ID[state.lbCategory] || MAIN_CATEGORIES[0];
     const scopeLabel = state.lbScope === 'clan'
       ? `🏰 Clan (${esc(state.clanName || 'TOON')})`
       : '🌐 Global';
@@ -254,17 +267,14 @@
     return `
       <div style="text-align:left; margin-top:20px; padding-top:16px; border-top:2px dashed var(--border);">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-          <h2 style="font-size:1.08rem;">🏆 ${scopeLabel} · ${activeCat.emoji} ${activeCat.name}</h2>
-          <div style="display:flex; gap:6px;">
+          <h2 style="font-size:1.05rem;">🏆 ${scopeLabel} · ${activeCat.emoji} ${esc(activeCat.title)}</h2>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             <button class="sub-pill ${state.lbScope === 'clan' ? 'active' : ''}" data-action="lb-scope" data-scope="clan">🏰 Clan</button>
             <button class="sub-pill ${state.lbScope === 'global' ? 'active' : ''}" data-action="lb-scope" data-scope="global">🌐 Global</button>
+            <select id="lb-cat-select" class="toon-input" style="padding:6px 12px; font-size:0.84rem; max-width:210px;">
+              ${MAIN_CATEGORIES.map(c => `<option value="${c.id}" ${state.lbCategory === c.id ? 'selected' : ''}>${c.emoji} ${esc(c.title)}</option>`).join('')}
+            </select>
           </div>
-        </div>
-
-        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
-          ${Object.entries(CAT_LABELS).map(([k, v]) => `
-            <button class="sub-pill ${state.lbCategory === k ? 'active' : ''}" data-action="lb-cat" data-cat="${k}">${v.emoji} ${v.name}</button>
-          `).join('')}
         </div>
 
         <div class="lb-list">
@@ -275,7 +285,7 @@
             </div>
           `).join('') : `
             <div class="lb-row" style="justify-content:center; color:var(--ink-3);">
-              No ${state.lbScope === 'clan' ? 'clan' : 'global'} scores yet for ${activeCat.name} — be the first!
+              No ${state.lbScope === 'clan' ? 'clan' : 'global'} scores yet for ${esc(activeCat.title)} — be the first!
             </div>
           `}
         </div>
@@ -284,34 +294,29 @@
   }
 
   function renderLobby() {
-    const groups = [
-      { id: 'movies', emoji: '🎬', title: 'Movie Trivia', sub: 'Actor · Actress · Scenes · Dialogue' },
-      { id: 'food',   emoji: '🍜', title: 'Food Trivia',  sub: 'Identify Dish · Origin · Key Ingredient' },
-      { id: 'logos',  emoji: '🏷️', title: 'Logo Trivia',  sub: 'Identify Famous Brand Logos' },
-      { id: 'geo',    emoji: '🌍', title: 'Geo Trivia',   sub: 'Capitals · Flags · Landmarks' }
-    ];
     const subs = GROUP_SUBS[state.selectedGroup] || [];
-    const quizCount = state.selectedCategory === 'geo' ? 15 : 10;
+    const selectedObj = CAT_BY_ID[state.selectedGroup] || MAIN_CATEGORIES[0];
+    const quizCount = selectedObj.quizSize || 10;
 
     return `
       ${renderTopbar()}
       <main class="stage">
-        <section class="toon-card lobby-hero">
+        <section class="toon-card lobby-hero" style="max-width:740px;">
           <div class="hero-icon-wrap">
             <img src="assets/pika-icon.jpg" alt="Pika TOON Trivia mascot icon" />
           </div>
           <h1 class="lobby-title">Pika TOON Trivia!</h1>
-          <p style="color:var(--ink-2); font-size:0.96rem; max-width:500px; margin:0 auto;">
-            Pick <strong>Movie Trivia</strong>, <strong>Food Trivia</strong>, <strong>Logo Trivia</strong>, or <strong>Geo Trivia</strong> — or type <strong>/pikatrivia</strong> in Discord!
+          <p style="color:var(--ink-2); font-size:0.95rem; max-width:540px; margin:0 auto;">
+            Choose any category below to play — or type <strong>/pikatrivia</strong> in Discord!
           </p>
 
           <div class="round-chips">
-            ${groups.map(g => `
+            ${MAIN_CATEGORIES.map(g => `
               <button class="cat-card ${state.selectedGroup === g.id ? 'active' : ''}" data-action="select-group" data-group="${g.id}" id="cat-${g.id}">
                 <span class="cat-emoji">${g.emoji}</span>
                 <div>
-                  <div class="cat-title">${g.title}</div>
-                  <div class="cat-meta">${g.sub}</div>
+                  <div class="cat-title">${esc(g.title)}</div>
+                  <div class="cat-meta">${esc(g.sub)}</div>
                 </div>
               </button>
             `).join('')}
@@ -360,25 +365,11 @@
     let visualHtml = '';
     if (q.cardUrl) {
       if (q.cat === 'geo' && q.sub === 'flags') {
-        visualHtml = `
-          <div class="visual-stage">
-            <div class="flag-frame"><img src="${esc(q.cardUrl)}" alt="World flag" class="flag-svg" /></div>
-          </div>`;
+        visualHtml = `<div class="visual-stage"><div class="flag-frame"><img src="${esc(q.cardUrl)}" alt="World flag" class="flag-svg" /></div></div>`;
       } else if (q.cat === 'geo' && q.sub === 'landmarks') {
-        visualHtml = `
-          <div class="visual-stage">
-            <div class="postcard-frame">
-              <span class="postcard-stamp">PIKA POSTCARD</span>
-              <img src="${esc(q.cardUrl)}" alt="Famous world landmark" class="postcard-svg" />
-            </div>
-          </div>`;
+        visualHtml = `<div class="visual-stage"><div class="postcard-frame"><span class="postcard-stamp">PIKA POSTCARD</span><img src="${esc(q.cardUrl)}" alt="Famous world landmark" class="postcard-svg" /></div></div>`;
       } else {
-        visualHtml = `
-          <div class="visual-stage">
-            <div class="trivia-card-frame">
-              <img src="${esc(q.cardUrl)}" alt="Trivia challenge card" class="trivia-card-img" />
-            </div>
-          </div>`;
+        visualHtml = `<div class="visual-stage"><div class="trivia-card-frame"><img src="${esc(q.cardUrl)}" alt="Trivia challenge card" class="trivia-card-img" /></div></div>`;
       }
     }
 
@@ -456,16 +447,7 @@
       : pct >= 45 ? '🧭 Thunder Challenger!'
       : '🌟 Pika Spark Explorer!';
 
-    const groups = new Map();
-    state.questions.forEach((q, i) => {
-      const lbl = q.roundLabel || cat.shortName;
-      if (!groups.has(lbl)) groups.set(lbl, { ok: 0, total: 0, icons: '' });
-      const g = groups.get(lbl);
-      const hit = state.answers[i] === q.ans;
-      g.total += 1;
-      if (hit) g.ok += 1;
-      g.icons += hit ? '🟩' : '🟥';
-    });
+    const grid = state.questions.map((q, i) => state.answers[i] === q.ans ? '🟩' : '🟥').join('');
 
     return `
       ${renderTopbar()}
@@ -479,16 +461,7 @@
           <p style="color:#C8DCF0; font-weight:700;">
             ${esc(cat.emoji)} ${esc(cat.name)} · <span class="mono">${state.pts} ⚡ Pts</span> · Streak: ${state.bestStreak}×
           </p>
-
-          <div class="score-splits">
-            ${Array.from(groups.entries()).map(([lbl, g]) => `
-              <div class="split-box">
-                <div class="mono" style="font-size:1.15rem; font-weight:700;">${g.ok} / ${g.total}</div>
-                <div style="font-size:0.78rem; color:#C8DCF0;">${esc(lbl)}</div>
-                <div style="margin-top:4px; font-size:0.85rem;">${g.icons}</div>
-              </div>
-            `).join('')}
-          </div>
+          <div style="margin:14px 0 18px; font-size:1.15rem; letter-spacing:2px;">${grid}</div>
 
           <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
             <button class="btn btn-gold" data-action="copy-discord-card" id="btn-copy-discord">📋 Copy Score Card</button>
@@ -539,10 +512,6 @@
       state.lbScope = btn.dataset.scope;
       render();
       fetchLeaderboard();
-    } else if (act === 'lb-cat') {
-      state.lbCategory = btn.dataset.cat;
-      render();
-      fetchLeaderboard();
     } else if (act === 'start-quiz') {
       startQuiz(state.selectedCategory);
     } else if (act === 'replay-fresh') {
@@ -589,6 +558,13 @@
     }
   });
 
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'lb-cat-select') {
+      state.lbCategory = e.target.value;
+      fetchLeaderboard();
+    }
+  });
+
   document.addEventListener('input', (e) => {
     if (e.target.id === 'input-name') state.playerName = e.target.value;
     if (e.target.id === 'input-clan') {
@@ -598,7 +574,7 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT') {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') {
       if (e.key === 'Enter' && state.view === 'lobby') startQuiz(state.selectedCategory);
       return;
     }
