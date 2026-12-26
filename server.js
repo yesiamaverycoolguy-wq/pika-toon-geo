@@ -343,32 +343,75 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-function sendDiscordResponse(res, payload, attachment) {
-  if (!attachment || !attachment.buffer) {
-    sendJson(res, 200, payload);
+const DISCORD_API_BASE = (process.env.DISCORD_API_BASE || 'https://discord.com/api/v10').replace(/\/$/, '');
+
+async function editOriginalInteraction(interaction, msg, baseUrl) {
+  const appId = (interaction && interaction.application_id) || DISCORD_CLIENT_ID;
+  const token = interaction && interaction.token;
+  if (!appId || !token) {
+    console.error('❌ Missing application_id or interaction.token for deferred PATCH');
     return;
   }
-  const boundary = `----PikaToonTrivia${crypto.randomBytes(8).toString('hex')}`;
-  const jsonPart = Buffer.from(
-    `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="payload_json"\r\n` +
-    `Content-Type: application/json\r\n\r\n` +
-    `${JSON.stringify(payload)}\r\n`,
-    'utf8'
-  );
-  const fileHeader = Buffer.from(
-    `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="files[0]"; filename="${attachment.filename}"\r\n` +
-    `Content-Type: ${attachment.contentType || 'image/png'}\r\n\r\n`,
-    'utf8'
-  );
-  const closing = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
-  const body = Buffer.concat([jsonPart, fileHeader, attachment.buffer, closing]);
-  res.writeHead(200, {
-    'Content-Type': `multipart/form-data; boundary=${boundary}`,
-    'Content-Length': body.length
-  });
-  res.end(body);
+  const url = `${DISCORD_API_BASE}/webhooks/${appId}/${token}/messages/@original`;
+
+  try {
+    let res;
+    if (msg.attachment && msg.attachment.buffer) {
+      const form = new FormData();
+      form.append('payload_json', JSON.stringify(msg.data));
+      const blob = new Blob([msg.attachment.buffer], { type: msg.attachment.contentType || 'image/png' });
+      form.append('files[0]', blob, msg.attachment.filename);
+      res = await fetch(url, { method: 'PATCH', body: form });
+    } else {
+      res = await fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(msg.data)
+      });
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.error(`⚠️ Discord PATCH @original failed (${res.status}): ${errText}`);
+      // Automatic fallback: retry with plain JSON + HTTPS card URL
+      if (msg.attachment && msg.fallbackCardUrl) {
+        const fallbackData = JSON.parse(JSON.stringify(msg.data));
+        fallbackData.attachments = [];
+        if (fallbackData.embeds && fallbackData.embeds[0]) {
+          fallbackData.embeds[0].image = { url: `${baseUrl}${msg.fallbackCardUrl}` };
+        }
+        const retryRes = await fetch(url, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(fallbackData)
+        });
+        if (!retryRes.ok) {
+          console.error(`❌ Discord fallback PATCH failed (${retryRes.status}):`, await retryRes.text().catch(() => ''));
+        }
+      }
+    }
+  } catch (err) {
+    console.error('❌ editOriginalInteraction error:', err);
+  }
+}
+
+function sendDiscordResponse(res, interaction, responseType, msg, baseUrl) {
+  // If there is a PNG card attachment, defer immediately in pure JSON (type 5 or 6)
+  // so Discord NEVER rejects multipart webhook responses or hits the 3-second timeout,
+  // then upload the PNG cleanly via official PATCH /webhooks/{app}/{token}/messages/@original!
+  if (msg && msg.attachment && msg.attachment.buffer && interaction && interaction.token) {
+    const deferType = responseType === 7 ? 6 : 5;
+    sendJson(res, 200, { type: deferType });
+    setImmediate(() => editOriginalInteraction(interaction, msg, baseUrl));
+    return;
+  }
+
+  // No file attachment — respond immediately in pure JSON!
+  const data = Object.assign({}, msg && msg.data ? msg.data : msg);
+  if (responseType === 4) {
+    delete data.attachments;
+  }
+  sendJson(res, 200, { type: responseType, data });
 }
 
 function readBody(req, maxBytes = 65536) {
@@ -410,12 +453,17 @@ function verifyDiscordSignature(rawBody, signatureHex, timestamp) {
 
 function getCardBufferForQuestion(q) {
   if (!q) return null;
-  if (q.cat === 'geo') {
-    if (q.flag) return geoCardBuffers.get(`flag-${q.flag}.png`) || null;
-    if (q.pic) return geoCardBuffers.get(`pic-${q.pic}.png`) || null;
+  try {
+    if (q.cat === 'geo') {
+      if (q.flag) return geoCardBuffers.get(`flag-${q.flag}.png`) || null;
+      if (q.pic) return geoCardBuffers.get(`pic-${q.pic}.png`) || null;
+      return null;
+    }
+    return renderCardForQuestion(q);
+  } catch (err) {
+    console.error(`⚠️ Card render failed for ${q.id}:`, err.message);
     return null;
   }
-  return renderCardForQuestion(q);
 }
 
 function getCardUrlForQuestion(q) {
@@ -543,16 +591,15 @@ function buildQuestionMessage(session, baseUrl, revealedIdx) {
     }
   };
 
-  // Attach crisp PNG card directly via multipart/form-data (spoiler-free filename, zero proxy failures!)
   let attachment = null;
+  const fallbackCardUrl = getCardUrlForQuestion(q);
   const buf = getCardBufferForQuestion(q);
-  if (buf && buf.length < 135000) {
+  if (buf && buf.length < 500000) {
     const uploadName = `pika-card-q${session.idx + 1}-${revealed ? 'rev' : 'ask'}.png`;
     embed.image = { url: `attachment://${uploadName}` };
     attachment = { filename: uploadName, contentType: 'image/png', buffer: buf };
-  } else {
-    const fallbackUrl = getCardUrlForQuestion(q);
-    if (fallbackUrl) embed.image = { url: `${baseUrl}${fallbackUrl}` };
+  } else if (fallbackCardUrl) {
+    embed.image = { url: `${baseUrl}${fallbackCardUrl}` };
   }
 
   const optButtons = q.opts.map((opt, i) => {
@@ -605,7 +652,7 @@ function buildQuestionMessage(session, baseUrl, revealedIdx) {
     components,
     attachments: attachment ? [{ id: 0, filename: attachment.filename }] : []
   };
-  return { data, attachment };
+  return { data, attachment, fallbackCardUrl };
 }
 
 function formatLeaderboardRows(rows, includeCatTag) {
@@ -997,11 +1044,12 @@ const server = http.createServer(async (req, res) => {
           const found = opts.find(o => o.name === name);
           return found ? found.value : null;
         };
+        console.log(`⚡ Discord slash /${cmdName} by ${username} (guild=${guildId})`);
 
         if (cmdName === 'pikaleaderboard') {
           const scope = optVal('scope') || (interaction.guild_id ? 'clan' : 'global');
           const cat = optVal('category') || 'all';
-          sendJson(res, 200, { type: 4, data: buildLeaderboardMessage(baseUrl, scope, cat, guildId) });
+          sendDiscordResponse(res, interaction, 4, { data: buildLeaderboardMessage(baseUrl, scope, cat, guildId), attachment: null }, baseUrl);
           return;
         }
 
@@ -1011,7 +1059,7 @@ const server = http.createServer(async (req, res) => {
           const catId = optVal('type') || 'movies';
           const session = createDiscordSession(userObj.id, username, guildId, catId, mode);
           const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, { type: 4, data: msg.data }, msg.attachment);
+          sendDiscordResponse(res, interaction, 4, msg, baseUrl);
           return;
         }
 
@@ -1019,33 +1067,33 @@ const server = http.createServer(async (req, res) => {
           const catId = optVal('type') || 'food';
           const session = createDiscordSession(userObj.id, username, guildId, catId, mode);
           const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, { type: 4, data: msg.data }, msg.attachment);
+          sendDiscordResponse(res, interaction, 4, msg, baseUrl);
           return;
         }
 
         if (cmdName === 'pikalogoquiz') {
           const session = createDiscordSession(userObj.id, username, guildId, 'logos', mode);
           const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, { type: 4, data: msg.data }, msg.attachment);
+          sendDiscordResponse(res, interaction, 4, msg, baseUrl);
           return;
         }
 
         if (cmdName === 'pikageoquiz') {
           const session = createDiscordSession(userObj.id, username, guildId, 'geo', mode);
           const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, { type: 4, data: msg.data }, msg.attachment);
+          sendDiscordResponse(res, interaction, 4, msg, baseUrl);
           return;
         }
 
         // /pikatrivia
         const catChoice = optVal('category');
         if (!catChoice) {
-          sendJson(res, 200, { type: 4, data: buildCategoryHubMessage(baseUrl) });
+          sendDiscordResponse(res, interaction, 4, { data: buildCategoryHubMessage(baseUrl), attachment: null }, baseUrl);
           return;
         }
         const session = createDiscordSession(userObj.id, username, guildId, catChoice, mode);
         const msg = buildQuestionMessage(session, baseUrl, null);
-        sendDiscordResponse(res, { type: 4, data: msg.data }, msg.attachment);
+        sendDiscordResponse(res, interaction, 4, msg, baseUrl);
         return;
       }
 
@@ -1056,7 +1104,7 @@ const server = http.createServer(async (req, res) => {
 
         // Open Category Hub
         if (cid === 'pika:hub') {
-          sendJson(res, 200, { type: 7, data: buildCategoryHubMessage(baseUrl) });
+          sendDiscordResponse(res, interaction, 7, { data: buildCategoryHubMessage(baseUrl), attachment: null }, baseUrl);
           return;
         }
 
@@ -1064,7 +1112,7 @@ const server = http.createServer(async (req, res) => {
         if (parts[0] === 'pika' && parts[1] === 'lb') {
           const scope = parts[2] || 'clan';
           const cat = parts[3] || 'all';
-          sendJson(res, 200, { type: 7, data: buildLeaderboardMessage(baseUrl, scope, cat, guildId) });
+          sendDiscordResponse(res, interaction, 7, { data: buildLeaderboardMessage(baseUrl, scope, cat, guildId), attachment: null }, baseUrl);
           return;
         }
 
@@ -1073,7 +1121,7 @@ const server = http.createServer(async (req, res) => {
           const pickedCat = (interaction.data && interaction.data.values && interaction.data.values[0]) || 'movies';
           const session = createDiscordSession(userObj.id, username, guildId, pickedCat, 'fresh');
           const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, { type: 7, data: msg.data }, msg.attachment);
+          sendDiscordResponse(res, interaction, 7, msg, baseUrl);
           return;
         }
 
@@ -1084,7 +1132,7 @@ const server = http.createServer(async (req, res) => {
           const mode = isLegacy ? parts[2] : (parts[3] || 'fresh');
           const session = createDiscordSession(userObj.id, username, guildId, catId, mode);
           const msg = buildQuestionMessage(session, baseUrl, null);
-          sendDiscordResponse(res, { type: 7, data: msg.data }, msg.attachment);
+          sendDiscordResponse(res, interaction, 7, msg, baseUrl);
           return;
         }
 
@@ -1115,7 +1163,7 @@ const server = http.createServer(async (req, res) => {
             session.updatedAt = Date.now();
           }
           const msg = buildQuestionMessage(session, baseUrl, session.answers[qIdx]);
-          sendDiscordResponse(res, { type: 7, data: msg.data }, msg.attachment);
+          sendDiscordResponse(res, interaction, 7, msg, baseUrl);
           return;
         }
 
@@ -1134,7 +1182,7 @@ const server = http.createServer(async (req, res) => {
             session.idx += 1;
             session.updatedAt = Date.now();
             const msg = buildQuestionMessage(session, baseUrl, null);
-            sendDiscordResponse(res, { type: 7, data: msg.data }, msg.attachment);
+            sendDiscordResponse(res, interaction, 7, msg, baseUrl);
           } else {
             if (!session.finished) {
               session.finished = true;
@@ -1150,15 +1198,16 @@ const server = http.createServer(async (req, res) => {
                 source: 'discord'
               });
             }
-            sendJson(res, 200, { type: 7, data: buildResultMessage(session, baseUrl) });
+            sendDiscordResponse(res, interaction, 7, { data: buildResultMessage(session, baseUrl), attachment: null }, baseUrl);
           }
           return;
         }
       }
 
       sendJson(res, 200, { type: 1 });
-    } catch (_) {
-      sendJson(res, 400, { error: 'Malformed interaction payload' });
+    } catch (err) {
+      console.error('❌ /api/interactions error:', err);
+      sendJson(res, 200, { type: 4, data: { flags: 64, content: '⚠️ Pika hit a quick spark — please try that command again!' } });
     }
     return;
   }
