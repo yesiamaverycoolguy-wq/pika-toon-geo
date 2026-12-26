@@ -16,5 +16,9 @@
     "geography",
     "quiz",
     "railway"
-  ]
+  ],
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "simple-icons": "^16.41.0"
+  }
 }

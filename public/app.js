@@ -1,18 +1,77 @@
-/* Pika TOON Geo — 15-Question World Geography Discord App */
+/* Pika TOON Trivia — Multi-Category Discord Activity & Web Arcade */
 (function () {
   'use strict';
 
-  const DATA = window.PIKA_GEO_DATA;
   let audioCtx = null;
+
+  function getOrCreatePlayerId() {
+    const key = 'pika_toon_player_id_v1';
+    try {
+      let id = localStorage.getItem(key);
+      if (!id) {
+        id = 'web_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+        localStorage.setItem(key, id);
+      }
+      return id;
+    } catch (_) {
+      return 'web_guest';
+    }
+  }
+
+  function loadClan() {
+    try { return localStorage.getItem('pika_toon_clan_v1') || 'TOON'; } catch (_) { return 'TOON'; }
+  }
+
+  function saveClan(c) {
+    try { localStorage.setItem('pika_toon_clan_v1', c); } catch (_) {}
+  }
+
+  const GROUP_SUBS = {
+    movies: [
+      { id: 'movies', label: '🎬 All Mix' },
+      { id: 'movies_actor', label: '🎭 Actor' },
+      { id: 'movies_actress', label: '🌟 Actress' },
+      { id: 'movies_scene', label: '🎞️ Scenes' },
+      { id: 'movies_dialogue', label: '💬 Dialogue' }
+    ],
+    food: [
+      { id: 'food', label: '🍜 All Mix' },
+      { id: 'food_identify', label: '🍽️ Identify Dish' },
+      { id: 'food_origin', label: '🗺️ Origin' },
+      { id: 'food_ingredient', label: '🧂 Key Ingredient' }
+    ],
+    logos: [
+      { id: 'logos', label: '🏷️ Brand Logos' }
+    ],
+    geo: [
+      { id: 'geo', label: '🌍 Capitals · Flags · Landmarks' }
+    ]
+  };
+
+  const CAT_LABELS = {
+    movies: { emoji: '🎬', name: 'Movie Trivia' },
+    food:   { emoji: '🍜', name: 'Food Trivia' },
+    logos:  { emoji: '🏷️', name: 'Logo Trivia' },
+    geo:    { emoji: '🌍', name: 'Geo Trivia' }
+  };
 
   const state = {
     view: 'lobby', // lobby | quiz | result
+    playerId: getOrCreatePlayerId(),
     playerName: '',
+    clanName: loadClan(),
     soundOn: true,
-    discord: { inDiscord: false, connected: false, username: '', source: 'web' },
-    leaderboard: [],
-    playCount: 0,
+    discord: { inDiscord: false, connected: false, username: '', guildId: '', source: 'web' },
+    selectedGroup: 'movies',
+    selectedCategory: 'movies',
+    selectedMode: 'fresh',
+    loading: false,
 
+    lbScope: 'clan', // clan | global
+    lbCategory: 'movies', // movies | food | logos | geo
+    leaderboard: [],
+
+    activeCategory: null,
     questions: [],
     idx: 0,
     answers: {},
@@ -21,6 +80,12 @@
     streak: 0,
     bestStreak: 0
   };
+
+  function currentGuildId() {
+    if (state.discord.guildId) return state.discord.guildId;
+    const clean = (state.clanName || 'TOON').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    return clean ? `clan:${clean}` : 'clan:toon';
+  }
 
   function esc(str) {
     return String(str == null ? '' : str)
@@ -64,62 +129,14 @@
     } catch (_) {}
   }
 
-  const DECK_KEY = 'pika_toon_geo_deck_v3';
-
-  function shuffleIds(arr) {
-    const c = arr.slice();
-    for (let i = c.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      const t = c[i]; c[i] = c[j]; c[j] = t;
-    }
-    return c;
-  }
-
-  function loadDeck() {
-    try {
-      const raw = localStorage.getItem(DECK_KEY);
-      if (raw) {
-        const p = JSON.parse(raw);
-        if (p && Array.isArray(p.capitals) && Array.isArray(p.flags) && Array.isArray(p.landmarks)) return p;
-      }
-    } catch (_) {}
-    return { capitals: [], flags: [], landmarks: [], seen: [] };
-  }
-
-  function saveDeck(deck) {
-    try { localStorage.setItem(DECK_KEY, JSON.stringify(deck)); } catch (_) {}
-  }
-
-  function build15Questions() {
-    const deck = loadDeck();
-    const seenSet = new Set(deck.seen || []);
-    const draw5 = (cat) => {
-      const pool = DATA[cat];
-      const byId = new Map(pool.map(q => [q.id, q]));
-      const out = [];
-      const picked = new Set();
-      while (out.length < 5) {
-        if (!deck[cat] || deck[cat].length === 0) {
-          deck[cat] = shuffleIds(pool.map(q => q.id)).filter(id => !picked.has(id));
-        }
-        const id = deck[cat].shift();
-        if (id && !picked.has(id) && byId.has(id)) {
-          picked.add(id);
-          seenSet.add(id);
-          out.push(byId.get(id));
-        }
-      }
-      return out;
-    };
-    const qs = [].concat(draw5('capitals'), draw5('flags'), draw5('landmarks'));
-    deck.seen = Array.from(seenSet);
-    saveDeck(deck);
-    return qs;
-  }
-
   async function fetchLeaderboard() {
     try {
-      const res = await fetch('/api/scores');
+      const qs = new URLSearchParams({
+        scope: state.lbScope,
+        category: state.lbCategory,
+        guildId: currentGuildId()
+      });
+      const res = await fetch(`/api/scores?${qs.toString()}`);
       if (res.ok) {
         const json = await res.json();
         state.leaderboard = json.scores || [];
@@ -128,17 +145,22 @@
     } catch (_) {}
   }
 
-  async function submitScore(score, pts) {
+  async function submitScore(score, total, pts) {
+    const catGroup = (state.activeCategory && state.activeCategory.group) || 'geo';
+    state.lbCategory = catGroup;
     const entry = {
+      userId: state.playerId,
       name: state.playerName || 'Pika Explorer',
+      guildId: currentGuildId(),
+      clanName: state.clanName || 'TOON',
+      category: catGroup,
       score,
+      total,
       pts,
-      pct: Math.round((score / 15) * 100),
-      source: state.discord.source,
-      at: Date.now()
+      pct: Math.round((score / total) * 100),
+      scope: state.lbScope,
+      source: state.discord.source
     };
-    state.leaderboard = state.leaderboard.concat([entry]).sort((a, b) => b.pts - a.pts || b.score - a.score).slice(0, 10);
-    render();
     try {
       const res = await fetch('/api/scores', {
         method: 'POST',
@@ -155,20 +177,64 @@
     } catch (_) {}
   }
 
+  async function startQuiz(categoryId) {
+    const inp = document.getElementById('input-name');
+    if (inp && inp.value.trim()) state.playerName = inp.value.trim();
+    const cinp = document.getElementById('input-clan');
+    if (cinp && cinp.value.trim()) {
+      state.clanName = cinp.value.trim();
+      saveClan(state.clanName);
+    }
+    if (!state.playerName) state.playerName = state.discord.username || 'Pika Explorer';
+
+    const targetCat = categoryId || state.selectedCategory || 'movies';
+    state.loading = true;
+    render();
+    try {
+      const res = await fetch('/api/quiz/deal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          playerId: state.playerId,
+          category: targetCat,
+          mode: state.selectedMode
+        })
+      });
+      if (!res.ok) throw new Error('Could not start quiz');
+      const data = await res.json();
+      state.activeCategory = data.category;
+      state.questions = data.questions || [];
+      state.idx = 0;
+      state.answers = {};
+      state.revealed = false;
+      state.pts = 0;
+      state.streak = 0;
+      state.bestStreak = 0;
+      state.loading = false;
+      state.view = 'quiz';
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (_) {
+      state.loading = false;
+      render();
+      showToast('⚠️ Could not load questions — please try again!');
+    }
+  }
+
   function renderTopbar() {
     return `
       <header class="topbar">
         <div class="topbar-inner">
           <button class="brand-btn" data-action="go-lobby" id="btn-brand">
-            <img src="assets/pika-icon.jpg" alt="Pika TOON Geo icon" class="brand-icon-img" />
+            <img src="assets/pika-icon.jpg" alt="Pika TOON Trivia icon" class="brand-icon-img" />
             <div>
-              <div class="brand-name">Pika TOON Geo</div>
-              <div class="brand-sub">15-Question World Quiz · Discord App</div>
+              <div class="brand-name">Pika TOON Trivia</div>
+              <div class="brand-sub">Movie · Food · Logo · Geo Trivia</div>
             </div>
           </button>
           <div class="topbar-right">
             <span class="pill ${state.discord.connected ? 'pill-discord' : 'pill-sky'}">
-              ${state.discord.connected ? `🎮 Discord: ${esc(state.discord.username)}` : (state.discord.inDiscord ? '🎮 Discord Activity' : '🌐 Discord & Web Ready')}
+              ${state.discord.connected ? `🎮 Discord: ${esc(state.discord.username)}` : '⚡ /pikatrivia Ready'}
             </span>
             <button class="icon-btn" data-action="toggle-sound" id="btn-sound">
               ${state.soundOn ? '🔊 Sound' : '🔇 Muted'}
@@ -179,64 +245,107 @@
     `;
   }
 
+  function renderLeaderboardPanel() {
+    const activeCat = CAT_LABELS[state.lbCategory] || CAT_LABELS.movies;
+    const scopeLabel = state.lbScope === 'clan'
+      ? `🏰 Clan (${esc(state.clanName || 'TOON')})`
+      : '🌐 Global';
+
+    return `
+      <div style="text-align:left; margin-top:20px; padding-top:16px; border-top:2px dashed var(--border);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <h2 style="font-size:1.08rem;">🏆 ${scopeLabel} · ${activeCat.emoji} ${activeCat.name}</h2>
+          <div style="display:flex; gap:6px;">
+            <button class="sub-pill ${state.lbScope === 'clan' ? 'active' : ''}" data-action="lb-scope" data-scope="clan">🏰 Clan</button>
+            <button class="sub-pill ${state.lbScope === 'global' ? 'active' : ''}" data-action="lb-scope" data-scope="global">🌐 Global</button>
+          </div>
+        </div>
+
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+          ${Object.entries(CAT_LABELS).map(([k, v]) => `
+            <button class="sub-pill ${state.lbCategory === k ? 'active' : ''}" data-action="lb-cat" data-cat="${k}">${v.emoji} ${v.name}</button>
+          `).join('')}
+        </div>
+
+        <div class="lb-list">
+          ${state.leaderboard.length > 0 ? state.leaderboard.slice(0, 6).map((r, i) => `
+            <div class="lb-row ${r.name === state.playerName && state.playerName ? 'me' : ''}">
+              <span>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`} ${esc(r.name)}</span>
+              <span class="mono" style="color:var(--pika-sky-dark);">${r.score}/${r.total || 10} (${r.pct}%) · ${r.pts} ⚡</span>
+            </div>
+          `).join('') : `
+            <div class="lb-row" style="justify-content:center; color:var(--ink-3);">
+              No ${state.lbScope === 'clan' ? 'clan' : 'global'} scores yet for ${activeCat.name} — be the first!
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
   function renderLobby() {
-    const explored = (loadDeck().seen || []).length;
+    const groups = [
+      { id: 'movies', emoji: '🎬', title: 'Movie Trivia', sub: 'Actor · Actress · Scenes · Dialogue' },
+      { id: 'food',   emoji: '🍜', title: 'Food Trivia',  sub: 'Identify Dish · Origin · Key Ingredient' },
+      { id: 'logos',  emoji: '🏷️', title: 'Logo Trivia',  sub: 'Identify Famous Brand Logos' },
+      { id: 'geo',    emoji: '🌍', title: 'Geo Trivia',   sub: 'Capitals · Flags · Landmarks' }
+    ];
+    const subs = GROUP_SUBS[state.selectedGroup] || [];
+    const quizCount = state.selectedCategory === 'geo' ? 15 : 10;
+
     return `
       ${renderTopbar()}
       <main class="stage">
         <section class="toon-card lobby-hero">
           <div class="hero-icon-wrap">
-            <img src="assets/pika-icon.jpg" alt="Pika TOON Geo mascot icon" />
+            <img src="assets/pika-icon.jpg" alt="Pika TOON Trivia mascot icon" />
           </div>
-          <div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-            <span class="pill pill-gold">⚡ 450-QUESTION WORLD DECK</span>
-            <span class="pill pill-leaf mono">🌍 Explored: ${explored} / 450</span>
-          </div>
-          <h1 class="lobby-title">Pika TOON Geo!</h1>
-          <p style="color:var(--ink-2); font-size:1rem; max-width:500px; margin:0 auto;">
-            Every game deals <strong>15 fresh unseen questions</strong> from a 450-question world vocabulary (150 Capitals, 150 Flags, 150 Landmarks) — 30 full games with zero repeats!
+          <h1 class="lobby-title">Pika TOON Trivia!</h1>
+          <p style="color:var(--ink-2); font-size:0.96rem; max-width:500px; margin:0 auto;">
+            Pick <strong>Movie Trivia</strong>, <strong>Food Trivia</strong>, <strong>Logo Trivia</strong>, or <strong>Geo Trivia</strong> — or type <strong>/pikatrivia</strong> in Discord!
           </p>
 
           <div class="round-chips">
-            <div class="round-chip">
-              <div class="round-chip-emoji">🏛️</div>
-              <div class="round-chip-num">5 Capitals</div>
-              <div class="round-chip-sub">From 150 World Capitals</div>
+            ${groups.map(g => `
+              <button class="cat-card ${state.selectedGroup === g.id ? 'active' : ''}" data-action="select-group" data-group="${g.id}" id="cat-${g.id}">
+                <span class="cat-emoji">${g.emoji}</span>
+                <div>
+                  <div class="cat-title">${g.title}</div>
+                  <div class="cat-meta">${g.sub}</div>
+                </div>
+              </button>
+            `).join('')}
+          </div>
+
+          ${subs.length > 1 ? `
+            <div class="sub-pills">
+              ${subs.map(s => `
+                <button class="sub-pill ${state.selectedCategory === s.id ? 'active' : ''}" data-action="select-cat" data-cat="${s.id}">${s.label}</button>
+              `).join('')}
             </div>
-            <div class="round-chip">
-              <div class="round-chip-emoji">🚩</div>
-              <div class="round-chip-num">5 Flags</div>
-              <div class="round-chip-sub">From 150 World Flags</div>
-            </div>
-            <div class="round-chip">
-              <div class="round-chip-emoji">🖼️</div>
-              <div class="round-chip-num">5 Landmarks</div>
-              <div class="round-chip-sub">From 150 World Wonders</div>
-            </div>
+          ` : ''}
+
+          <div class="mode-row">
+            ${[
+              { id: 'fresh', label: '✨ Fresh Mix' },
+              { id: 'easy', label: '🌱 Starter' },
+              { id: 'hard', label: '🔥 Pro' }
+            ].map(m => `
+              <button class="sub-pill ${state.selectedMode === m.id ? 'active' : ''}" data-action="select-mode" data-mode="${m.id}">${m.label}</button>
+            `).join('')}
           </div>
 
           <div class="name-input-row">
             <input id="input-name" class="toon-input" type="text" maxlength="24"
-              placeholder="Your Discord / Explorer name..." value="${esc(state.playerName)}" />
-            <button class="btn btn-gold btn-lg" data-action="start-quiz" id="btn-start-quiz">⚡ Play 15 Qs!</button>
+              placeholder="Your name..." value="${esc(state.playerName)}" />
+            <input id="input-clan" class="toon-input" type="text" maxlength="16" style="max-width:130px;"
+              placeholder="Clan (TOON)" value="${esc(state.clanName)}" />
+            <button class="btn btn-gold btn-lg" data-action="start-quiz" id="btn-start-quiz" ${state.loading ? 'disabled' : ''}>
+              ${state.loading ? '⏳ Loading...' : `⚡ Play ${quizCount} Qs!`}
+            </button>
           </div>
 
-          ${state.leaderboard.length > 0 ? `
-            <div style="text-align:left; margin-top:22px; padding-top:16px; border-top:2px dashed var(--border);">
-              <div style="display:flex; justify-content:space-between; align-items:center;">
-                <h2 style="font-size:1.1rem;">🏆 Pika TOON Leaderboard</h2>
-                <span class="pill pill-leaf mono">Live on Railway</span>
-              </div>
-              <div class="lb-list">
-                ${state.leaderboard.slice(0, 5).map((r, i) => `
-                  <div class="lb-row ${r.name === state.playerName && state.playerName ? 'me' : ''}">
-                    <span>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`} ${esc(r.name)}</span>
-                    <span class="mono" style="color:var(--pika-sky-dark);">${r.score}/15 · ${r.pts} ⚡</span>
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-          ` : ''}
+          ${renderLeaderboardPanel()}
         </section>
       </main>
     `;
@@ -244,39 +353,39 @@
 
   function renderQuiz() {
     const q = state.questions[state.idx];
+    const totalQ = state.questions.length;
     const picked = state.answers[state.idx];
-    const roundMeta = q.round === 'capitals'
-      ? { label: '🏛️ Round 1 · World Capitals', cls: 'pill-sky' }
-      : q.round === 'flags'
-        ? { label: '🚩 Round 2 · World Flags', cls: 'pill-red' }
-        : { label: '🖼️ Round 3 · Landmark Pictures', cls: 'pill-leaf' };
-
     const mult = state.streak >= 5 ? 3 : (state.streak >= 3 ? 2 : 1);
 
     let visualHtml = '';
-    if (q.flag) {
-      visualHtml = `
-        <div class="visual-stage">
-          <div class="flag-frame"><img src="assets/cards/flag-${esc(q.flag)}.png" alt="World flag" class="flag-svg" /></div>
-          <div style="font-size:0.8rem; font-weight:800; color:var(--ink-3); margin-top:8px;">Spot the country that flies this flag!</div>
-        </div>
-      `;
-    } else if (q.pic) {
-      visualHtml = `
-        <div class="visual-stage">
-          <div class="postcard-frame">
-            <span class="postcard-stamp">PIKA POSTCARD</span>
-            <img src="assets/cards/pic-${esc(q.pic)}.png" alt="Famous world landmark" class="postcard-svg" />
-          </div>
-          <div style="font-size:0.8rem; font-weight:800; color:var(--ink-3); margin-top:8px;">Where in the world is this famous landmark?</div>
-        </div>
-      `;
+    if (q.cardUrl) {
+      if (q.cat === 'geo' && q.sub === 'flags') {
+        visualHtml = `
+          <div class="visual-stage">
+            <div class="flag-frame"><img src="${esc(q.cardUrl)}" alt="World flag" class="flag-svg" /></div>
+          </div>`;
+      } else if (q.cat === 'geo' && q.sub === 'landmarks') {
+        visualHtml = `
+          <div class="visual-stage">
+            <div class="postcard-frame">
+              <span class="postcard-stamp">PIKA POSTCARD</span>
+              <img src="${esc(q.cardUrl)}" alt="Famous world landmark" class="postcard-svg" />
+            </div>
+          </div>`;
+      } else {
+        visualHtml = `
+          <div class="visual-stage">
+            <div class="trivia-card-frame">
+              <img src="${esc(q.cardUrl)}" alt="Trivia challenge card" class="trivia-card-img" />
+            </div>
+          </div>`;
+      }
     }
 
     return `
       ${renderTopbar()}
       <main class="stage">
-        <div class="bolt-track" aria-label="15-question progress">
+        <div class="bolt-track" style="--q-count:${totalQ};" aria-label="${totalQ}-question progress">
           ${state.questions.map((item, i) => {
             let cls = '';
             if (i < state.idx || (i === state.idx && state.revealed)) {
@@ -290,10 +399,10 @@
 
         <section class="toon-card">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
-            <span class="pill ${roundMeta.cls}">${roundMeta.label}</span>
+            <span class="pill pill-sky">${esc(q.roundLabel || (state.activeCategory && state.activeCategory.name) || 'Trivia')}</span>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <span class="pill pill-gold mono">⚡ ${state.pts} pts ${mult > 1 ? `(${mult}×)` : ''}</span>
-              <span class="pill pill-sky mono">Q ${state.idx + 1} / 15</span>
+              <span class="pill pill-leaf mono">Q ${state.idx + 1} / ${totalQ}</span>
             </div>
           </div>
 
@@ -324,9 +433,10 @@
               </div>
               <p style="font-size:0.92rem; color:var(--ink);">${esc(q.exp)}</p>
             </div>
-            <div style="display:flex; justify-content:flex-end; margin-top:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:16px; flex-wrap:wrap;">
+              <button class="btn btn-outline btn-sm" data-action="go-lobby">🎯 Switch Trivia</button>
               <button class="btn btn-red" data-action="next-q" id="btn-next-q">
-                ${state.idx + 1 < 15 ? 'Next Question →' : 'See My Pika Trophy! 🏆'}
+                ${state.idx + 1 < totalQ ? 'Next Question →' : 'See My Pika Trophy! 🏆'}
               </button>
             </div>
           ` : ''}
@@ -336,70 +446,59 @@
   }
 
   function renderResult() {
-    const capOk = state.questions.slice(0, 5).filter((q, i) => state.answers[i] === q.ans).length;
-    const flgOk = state.questions.slice(5, 10).filter((q, i) => state.answers[i + 5] === q.ans).length;
-    const picOk = state.questions.slice(10, 15).filter((q, i) => state.answers[i + 10] === q.ans).length;
-    const totalOk = capOk + flgOk + picOk;
-    const pct = Math.round((totalOk / 15) * 100);
+    const totalQ = state.questions.length;
+    const totalOk = state.questions.filter((q, i) => state.answers[i] === q.ans).length;
+    const pct = Math.round((totalOk / totalQ) * 100);
+    const cat = state.activeCategory || { emoji: '⚡', name: 'Pika TOON Trivia', shortName: 'Trivia' };
 
-    const rankTitle = totalOk >= 13 ? '👑 Pika Geo Master!'
-      : totalOk >= 10 ? '⚡ Volt Navigator!'
-      : totalOk >= 7 ? '🧭 Thunder Scout!'
+    const rankTitle = pct >= 85 ? '👑 Pika Trivia Master!'
+      : pct >= 65 ? '⚡ Volt Champion!'
+      : pct >= 45 ? '🧭 Thunder Challenger!'
       : '🌟 Pika Spark Explorer!';
 
-    const emojiGrid = (start, end) => state.questions.slice(start, end).map((q, k) => state.answers[start + k] === q.ans ? '🟩' : '🟥').join('');
+    const groups = new Map();
+    state.questions.forEach((q, i) => {
+      const lbl = q.roundLabel || cat.shortName;
+      if (!groups.has(lbl)) groups.set(lbl, { ok: 0, total: 0, icons: '' });
+      const g = groups.get(lbl);
+      const hit = state.answers[i] === q.ans;
+      g.total += 1;
+      if (hit) g.ok += 1;
+      g.icons += hit ? '🟩' : '🟥';
+    });
 
     return `
       ${renderTopbar()}
       <main class="stage">
         <section class="toon-card toon-card-navy" style="text-align:center; margin-bottom:16px;">
           <div class="hero-icon-wrap" style="width:92px; height:92px; margin-bottom:10px;">
-            <img src="assets/pika-icon.jpg" alt="Pika TOON Geo trophy icon" />
+            <img src="assets/pika-icon.jpg" alt="Pika TOON Trivia trophy icon" />
           </div>
           <span class="pill pill-gold" style="margin-bottom:8px;">${rankTitle}</span>
-          <h1 style="font-size:2.35rem; color:#FFF; margin-bottom:4px;">${totalOk} / 15 Correct (${pct}%)</h1>
+          <h1 style="font-size:2.2rem; color:#FFF; margin-bottom:4px;">${totalOk} / ${totalQ} Correct (${pct}%)</h1>
           <p style="color:#C8DCF0; font-weight:700;">
-            ${esc(state.playerName || 'Pika Explorer')} · <span class="mono">${state.pts} ⚡ Volt Points</span> · Best Streak: ${state.bestStreak}×
+            ${esc(cat.emoji)} ${esc(cat.name)} · <span class="mono">${state.pts} ⚡ Pts</span> · Streak: ${state.bestStreak}×
           </p>
 
           <div class="score-splits">
-            <div class="split-box">
-              <div style="font-size:1.3rem;">🏛️</div>
-              <div class="mono" style="font-size:1.15rem; font-weight:700;">${capOk} / 5</div>
-              <div style="font-size:0.78rem; color:#C8DCF0;">Capitals</div>
-              <div style="margin-top:4px; font-size:0.85rem;">${emojiGrid(0, 5)}</div>
-            </div>
-            <div class="split-box">
-              <div style="font-size:1.3rem;">🚩</div>
-              <div class="mono" style="font-size:1.15rem; font-weight:700;">${flgOk} / 5</div>
-              <div style="font-size:0.78rem; color:#C8DCF0;">World Flags</div>
-              <div style="margin-top:4px; font-size:0.85rem;">${emojiGrid(5, 10)}</div>
-            </div>
-            <div class="split-box">
-              <div style="font-size:1.3rem;">🖼️</div>
-              <div class="mono" style="font-size:1.15rem; font-weight:700;">${picOk} / 5</div>
-              <div style="font-size:0.78rem; color:#C8DCF0;">Landmarks</div>
-              <div style="margin-top:4px; font-size:0.85rem;">${emojiGrid(10, 15)}</div>
-            </div>
+            ${Array.from(groups.entries()).map(([lbl, g]) => `
+              <div class="split-box">
+                <div class="mono" style="font-size:1.15rem; font-weight:700;">${g.ok} / ${g.total}</div>
+                <div style="font-size:0.78rem; color:#C8DCF0;">${esc(lbl)}</div>
+                <div style="margin-top:4px; font-size:0.85rem;">${g.icons}</div>
+              </div>
+            `).join('')}
           </div>
 
           <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
-            <button class="btn btn-gold" data-action="copy-discord-card" id="btn-copy-discord">📋 Copy Discord Score Card</button>
-            <button class="btn btn-red" data-action="replay-fresh" id="btn-replay-fresh">⚡ Play Fresh 15 Qs</button>
-            <button class="btn btn-outline" data-action="go-lobby">🏠 Lobby</button>
+            <button class="btn btn-gold" data-action="copy-discord-card" id="btn-copy-discord">📋 Copy Score Card</button>
+            <button class="btn btn-red" data-action="replay-fresh" id="btn-replay-fresh">⚡ Play Again</button>
+            <button class="btn btn-outline" data-action="go-lobby">🎯 Switch Trivia</button>
           </div>
         </section>
 
         <section class="toon-card">
-          <h2 style="font-size:1.2rem; margin-bottom:4px;">🏆 Live Server Leaderboard</h2>
-          <div class="lb-list">
-            ${state.leaderboard.slice(0, 8).map((r, i) => `
-              <div class="lb-row ${r.name === state.playerName ? 'me' : ''}">
-                <span>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`} ${esc(r.name)}</span>
-                <span class="mono" style="color:var(--pika-sky-dark);">${r.score}/15 · ${r.pts} ⚡</span>
-              </div>
-            `).join('')}
-          </div>
+          ${renderLeaderboardPanel()}
         </section>
       </main>
     `;
@@ -410,23 +509,6 @@
     if (state.view === 'quiz') root.innerHTML = renderQuiz();
     else if (state.view === 'result') root.innerHTML = renderResult();
     else root.innerHTML = renderLobby();
-  }
-
-  function startQuiz(shuffle) {
-    const inp = document.getElementById('input-name');
-    if (inp && inp.value.trim()) state.playerName = inp.value.trim();
-    if (!state.playerName) state.playerName = state.discord.username || 'Pika Explorer';
-    state.questions = build15Questions(shuffle);
-    state.idx = 0;
-    state.answers = {};
-    state.revealed = false;
-    state.pts = 0;
-    state.streak = 0;
-    state.bestStreak = 0;
-    state.playCount += 1;
-    state.view = 'quiz';
-    render();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   document.addEventListener('click', (e) => {
@@ -440,10 +522,31 @@
     } else if (act === 'go-lobby') {
       state.view = 'lobby';
       render();
+      fetchLeaderboard();
+    } else if (act === 'select-group') {
+      state.selectedGroup = btn.dataset.group;
+      state.selectedCategory = btn.dataset.group;
+      state.lbCategory = btn.dataset.group;
+      render();
+      fetchLeaderboard();
+    } else if (act === 'select-cat') {
+      state.selectedCategory = btn.dataset.cat;
+      render();
+    } else if (act === 'select-mode') {
+      state.selectedMode = btn.dataset.mode;
+      render();
+    } else if (act === 'lb-scope') {
+      state.lbScope = btn.dataset.scope;
+      render();
+      fetchLeaderboard();
+    } else if (act === 'lb-cat') {
+      state.lbCategory = btn.dataset.cat;
+      render();
+      fetchLeaderboard();
     } else if (act === 'start-quiz') {
-      startQuiz(state.playCount > 0);
+      startQuiz(state.selectedCategory);
     } else if (act === 'replay-fresh') {
-      startQuiz(true);
+      startQuiz((state.activeCategory && state.activeCategory.id) || state.selectedCategory);
     } else if (act === 'pick-opt') {
       if (state.revealed) return;
       const idx = Number(btn.dataset.idx);
@@ -462,7 +565,7 @@
       }
       render();
     } else if (act === 'next-q') {
-      if (state.idx + 1 < 15) {
+      if (state.idx + 1 < state.questions.length) {
         state.idx += 1;
         state.revealed = false;
         render();
@@ -473,29 +576,30 @@
         playTone('win');
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
-        submitScore(totalOk, state.pts);
+        submitScore(totalOk, state.questions.length, state.pts);
       }
     } else if (act === 'copy-discord-card') {
-      const g = (s, end) => state.questions.slice(s, end).map((q, k) => state.answers[s + k] === q.ans ? '🟩' : '🟥').join('');
+      const totalQ = state.questions.length;
       const totalOk = state.questions.filter((q, i) => state.answers[i] === q.ans).length;
-      const card = [
-        `⚡ **Pika TOON Geo** — ${state.playerName}: **${totalOk}/15** (${state.pts} ⚡ pts!)`,
-        `🏛️ Capitals: ${g(0, 5)}`,
-        `🚩 Flags: ${g(5, 10)}`,
-        `🖼️ Landmarks: ${g(10, 15)}`
-      ].join('\n');
+      const grid = state.questions.map((q, i) => state.answers[i] === q.ans ? '🟩' : '🟥').join('');
+      const catName = (state.activeCategory && state.activeCategory.name) || 'Pika TOON Trivia';
+      const card = `⚡ **Pika TOON Trivia (${catName})** — ${state.playerName}: **${totalOk}/${totalQ}** (${state.pts} ⚡ pts!)\n${grid}`;
       if (navigator.clipboard) navigator.clipboard.writeText(card).catch(() => {});
-      showToast('📋 Discord Score Card copied — paste it right in chat!');
+      showToast('📋 Score Card copied — paste it right in Discord!');
     }
   });
 
   document.addEventListener('input', (e) => {
     if (e.target.id === 'input-name') state.playerName = e.target.value;
+    if (e.target.id === 'input-clan') {
+      state.clanName = e.target.value;
+      saveClan(state.clanName);
+    }
   });
 
   document.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') {
-      if (e.key === 'Enter' && state.view === 'lobby') startQuiz(false);
+      if (e.key === 'Enter' && state.view === 'lobby') startQuiz(state.selectedCategory);
       return;
     }
     const km = { a: 0, b: 1, c: 2, d: 3, '1': 0, '2': 1, '3': 2, '4': 3 };
@@ -517,6 +621,7 @@
       state.discord = info;
       if (info.username && !state.playerName) state.playerName = info.username;
       render();
+      fetchLeaderboard();
     });
   }
 })();
