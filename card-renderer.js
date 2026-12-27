@@ -349,7 +349,8 @@ const THEMED_STYLES = {
   animals:        { header: 'ANIMALS TRIVIA',         accent: '#34D399', bg1: '#0B221A', bg2: '#134031', subColor: '#A7F3D0' },
   birds:          { header: 'BIRDS TRIVIA',           accent: '#22D3EE', bg1: '#0A1E2E', bg2: '#133C55', subColor: '#A5F3FC' },
   dinosaurs:      { header: 'DINOSAURS TRIVIA',       accent: '#FBBF24', bg1: '#23170B', bg2: '#3F2811', subColor: '#FDE68A' },
-  english_vocab:  { header: 'ENGLISH VOCABULARY',     accent: '#60A5FA', bg1: '#0E172A', bg2: '#1E294B', subColor: '#BFDBFE' }
+  english_vocab:  { header: 'ENGLISH VOCABULARY',     accent: '#60A5FA', bg1: '#0E172A', bg2: '#1E294B', subColor: '#BFDBFE' },
+  world_gods:     { header: 'WORLD GODS & MYTHS',     accent: '#FACC15', bg1: '#1E1136', bg2: '#3B1C63', subColor: '#FEF08A' }
 };
 
 function themedEmblemSvg(cat, accent) {
@@ -418,6 +419,12 @@ function themedEmblemSvg(cat, accent) {
         <line x1="60" y1="138" x2="80" y2="140" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
         <line x1="96" y1="128" x2="116" y2="126" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>
         <line x1="96" y1="140" x2="116" y2="138" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/>`;
+    case 'world_gods':
+      return `
+        <circle cx="88" cy="136" r="30" fill="none" stroke="${accent}" stroke-width="3.5"/>
+        <polygon points="88,98 96,124 124,124 101,140 110,166 88,150 66,166 75,140 52,124 80,124" fill="${accent}"/>
+        <circle cx="88" cy="136" r="10" fill="#1E1136"/>
+        <circle cx="88" cy="136" r="5" fill="#FEF08A"/>`;
     default:
       return `<circle cx="88" cy="136" r="28" fill="${accent}"/>`;
   }

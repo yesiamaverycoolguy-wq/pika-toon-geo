@@ -173,13 +173,14 @@ const DIRECT_CMD_MAP = {
   pikaanimalquiz: 'animals',
   pikabirdquiz:   'birds',
   pikadinoquiz:   'dinosaurs',
-  pikavocabquiz:  'english_vocab'
+  pikavocabquiz:  'english_vocab',
+  pikagodsquiz:   'world_gods'
 };
 
 const SLASH_COMMANDS = [
   {
     name: 'pikatrivia',
-    description: '⚡ Open the Pika TOON Trivia menu or launch any of our 14 trivia categories!',
+    description: '⚡ Open the Pika TOON Trivia menu or launch any of our 15 trivia categories!',
     options: [
       {
         name: 'category',
@@ -306,6 +307,11 @@ const SLASH_COMMANDS = [
   {
     name: 'pikavocabquiz',
     description: '📖 Test your English Vocabulary!',
+    options: [MODE_OPTION]
+  },
+  {
+    name: 'pikagodsquiz',
+    description: '🔱 Play World Gods & Mythology (Greek, Norse, Indian, Roman, Aztec & more)!',
     options: [MODE_OPTION]
   },
   {

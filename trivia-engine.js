@@ -40,7 +40,7 @@ const MAIN_CATEGORY_IDS = [
   'movies', 'food', 'logos', 'geo',
   'art', 'greek_myth', 'euro_history', 'ww2',
   'us_history', 'indian_history', 'animals', 'birds',
-  'dinosaurs', 'english_vocab'
+  'dinosaurs', 'english_vocab', 'world_gods'
 ];
 
 class TriviaEngine {
@@ -89,7 +89,8 @@ class TriviaEngine {
       animals:        (loadJsonSafe('animals.json', { questions: [] }).questions) || [],
       birds:          (loadJsonSafe('birds.json', { questions: [] }).questions) || [],
       dinosaurs:      (loadJsonSafe('dinosaurs.json', { questions: [] }).questions) || [],
-      english_vocab:  (loadJsonSafe('english_vocab.json', { questions: [] }).questions) || []
+      english_vocab:  (loadJsonSafe('english_vocab.json', { questions: [] }).questions) || [],
+      world_gods:     (loadJsonSafe('world_gods.json', { questions: [] }).questions) || []
     };
 
     const allGroups = [
@@ -404,6 +405,17 @@ class TriviaEngine {
         color: 0x3B82F6,
         quizSize: 10,
         buckets: [{ key: 'voc_all', label: '📖 English Vocabulary', pool: this.simplePools.english_vocab, take: 10 }]
+      },
+      world_gods: {
+        id: 'world_gods',
+        group: 'world_gods',
+        emoji: '🔱',
+        name: 'World Gods & Mythology',
+        shortName: 'World Gods',
+        description: 'Greek, Norse, Indian, Roman, Aztec, Egyptian & More (10 Qs)',
+        color: 0xEAB308,
+        quizSize: 10,
+        buckets: [{ key: 'god_all', label: '🔱 World Gods & Mythology', pool: this.simplePools.world_gods, take: 10 }]
       }
     };
   }

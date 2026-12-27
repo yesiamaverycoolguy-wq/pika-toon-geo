@@ -40,7 +40,8 @@
     { id: 'animals',        emoji: '🦁', title: 'Animals',                sub: 'Mammals · Marine · Reptiles · Wild',  quizSize: 10 },
     { id: 'birds',          emoji: '🦜', title: 'Birds',                  sub: 'Raptors · Parrots · Seabirds',        quizSize: 10 },
     { id: 'dinosaurs',      emoji: '🦖', title: 'Dinosaurs',              sub: 'Triassic · Jurassic · Cretaceous',    quizSize: 10 },
-    { id: 'english_vocab',  emoji: '📖', title: 'English Vocabulary',     sub: 'Definitions · Synonyms · Context',    quizSize: 10 }
+    { id: 'english_vocab',  emoji: '📖', title: 'English Vocabulary',     sub: 'Definitions · Synonyms · Context',    quizSize: 10 },
+    { id: 'world_gods',     emoji: '🔱', title: 'World Gods & Mythology', sub: 'Greek · Norse · Indian · Roman · Aztec', quizSize: 10 }
   ];
 
   const CAT_BY_ID = Object.fromEntries(MAIN_CATEGORIES.map(c => [c.id, c]));
